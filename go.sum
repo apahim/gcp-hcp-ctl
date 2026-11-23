@@ -134,8 +134,8 @@ github.com/modern-go/reflect2 v1.0.3-0.20250322232337-35a7c28c31ee h1:W5t00kpgFd
 github.com/modern-go/reflect2 v1.0.3-0.20250322232337-35a7c28c31ee/go.mod h1:yWuevngMOJpCy52FWWMvUC8ws7m/LJsjYzDa0/r8luk=
 github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 h1:C3w9PqII01/Oq1c1nUAm88MOHcQC9l5mIlSMApZMrHA=
 github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822/go.mod h1:+n7T8mK8HuQTcFwEeznm/DIxMOiR9yIdICNftLE1DvQ=
-github.com/openshift-online/gecko/orlop v0.0.0-20261102151815-4226e705b068 h1:i3NFr9npSlzcs6Av5/YHwZmhff7CN1++dwTK8XKk0Bc=
-github.com/openshift-online/gecko/orlop v0.0.0-20261102151815-4226e705b068/go.mod h1:6y9h+A3/Z8qVz3YbeRGxZou2KVtreXRq7kTG/ug2jcY=
+github.com/openshift-online/gecko/orlop v0.0.0-20261126205048-98da8e763b9b h1:IGlb3yQqdO+6TUTZT0sFWNd/LGRX4YvfLGU+KRSFuIw=
+github.com/openshift-online/gecko/orlop v0.0.0-20261126205048-98da8e763b9b/go.mod h1:RrcOLucjOv/CuXnDMuqJ8cWSLxtzDr9KEg13phJg3oA=
 github.com/openshift-online/gecko/platform-api v0.0.0-20261126205048-98da8e763b9b h1:CB81auRaQNoJAbN5lvrNfL3y7fpTbiYXiH55AXEFuSc=
 github.com/openshift-online/gecko/platform-api v0.0.0-20261126205048-98da8e763b9b/go.mod h1:OfVKV3UlbdRbefaAxNu6O1J9Y2tS5gaOiKEzN17m/3I=
 github.com/pandatix/go-abnf v0.5.5 h1:EXex5KkRQx4Dm6GnpAcQnIMBs9KiK0uf8p/wq+4t9PM=
