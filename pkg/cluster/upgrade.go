@@ -33,8 +33,9 @@ Use cluster get to see the observed Current Version, desired Target Version, and
 			if regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`).MatchString(version) {
 				return nil
 			}
-			if _, err := utilversion.ParseSemantic(version); err != nil || strings.HasPrefix(version, "v") || strings.Contains(version, "+") {
-				return fmt.Errorf("--version must be major.minor or a complete semantic version without a leading v")
+			parsedVersion, err := utilversion.ParseSemantic(version)
+			if err != nil || parsedVersion.String() != version || strings.Contains(version, "+") {
+				return fmt.Errorf("--version must be major.minor or a canonical complete semantic version without a leading v or build metadata")
 			}
 			return nil
 		},

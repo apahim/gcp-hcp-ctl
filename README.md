@@ -83,7 +83,8 @@ config key.
 
 #### Manual control-plane upgrades
 
-Request a minor stream or an exact release through the existing Cluster:
+Request a minor stream or an exact release through the existing Cluster.
+Version strings must not contain whitespace, a leading `v`, or build metadata:
 
 ```bash
 # Let the server select the newest eligible patch in the requested minor

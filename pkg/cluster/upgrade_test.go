@@ -87,14 +87,31 @@ func TestUpgradeControlPlanePatchesCluster(t *testing.T) {
 }
 
 func TestUpgradeControlPlaneRejectsInvalidVersion(t *testing.T) {
-	for _, version := range []string{"4", "v4.23.9", "04.23", "4.23oops", "4.23-rc.1", "4.23.9+build"} {
+	for _, version := range []string{
+		"4", "v4.23.9", "04.23", "4.23oops", "4.23-rc.1", "4.23.9+build",
+		" v4.23.9", " 4.23.9", "4.23.9 ", "\tv4.23.9", "5.0.0-ec.6 ", "4.23 ",
+	} {
 		t.Run(version, func(t *testing.T) {
+			requests := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests++
+				w.WriteHeader(http.StatusInternalServerError)
+			}))
+			t.Cleanup(server.Close)
+			client, err := platformapi.NewClientForTest(server.URL, "customer-project")
+			if err != nil {
+				t.Fatal(err)
+			}
 			cmd := newUpgradeControlPlaneCmd()
+			cmd.SetContext(context.WithValue(t.Context(), clientKey, client))
 			cmd.SetArgs([]string{"test-cluster", "--version", version})
 			cmd.SetOut(&bytes.Buffer{})
 			cmd.SetErr(&bytes.Buffer{})
 			if err := cmd.Execute(); err == nil {
 				t.Fatal("expected invalid version error")
+			}
+			if requests != 0 {
+				t.Fatalf("invalid version %q sent %d API requests", version, requests)
 			}
 		})
 	}
