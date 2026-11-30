@@ -531,24 +531,28 @@ Config file location: `~/.gcphcpctl/config.yaml`
 
 ### Endpoint discovery
 
-Service endpoints are discovered from `--env` and `--region`. `--env` accepts a
-known environment name (`integration`, `stage`, `production`) that maps to a
-discovery subdomain, or — for a shared dev sector or an ephemeral CI run — the
-discovery subdomain itself, e.g.:
+`--env` selects the environment for endpoint discovery. Commands that target a
+region also use `--region`. `--env` accepts a known environment name
+(`integration`, `stage`, `production`) that maps to a discovery subdomain, or —
+for a shared dev sector or an ephemeral CI run — the discovery subdomain itself,
+e.g.:
 
 ```bash
 gcphcpctl regions list --env integration
 gcphcpctl regions list --env <infra-id>.dev
 ```
 
-The manifest URL is always `https://discovery.{env}.gcp-hcp.devshift.net/v1/regions.json`,
-and every endpoint it advertises must be HTTPS under `gcp-hcp.devshift.net`.
+Discovered endpoints must be HTTPS under `gcp-hcp.devshift.net`. `role` and
+`rolebinding` commands use the environment's global authorization endpoint, so
+they do not need `--region` when that endpoint is available. In environments
+still using regional discovery, they require `--region` to select a Platform API
+endpoint.
 
 **Precedence:** explicit endpoint flags, environment variables, and config values
-win over discovery, in that order. Missing endpoints are discovered from
-`--env` and `--region`. If both endpoints are explicit, it does not fetch a
-manifest and neither `--env` nor `--region` is required. This keeps existing
-scripts using both `--api-endpoint` and `--oidc-endpoint` working.
+win over discovery, in that order. Regional commands skip discovery when both
+`--api-endpoint` and `--oidc-endpoint` are explicit; `role` and `rolebinding`
+commands skip it with an explicit `--api-endpoint`. In either case, neither
+`--env` nor `--region` is required.
 For an environment without a discovery manifest, supply the endpoints explicitly.
 
 ## Project Structure

@@ -14,7 +14,7 @@ import (
 
 func TestHTTPFetcherTraceIsInvocationScoped(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/manifest" || r.Header.Get("Authorization") != "" {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/regions.json" || r.Header.Get("Authorization") != "" {
 			t.Errorf("unexpected discovery request: %s %s, authenticated=%v", r.Method, r.URL.Path, r.Header.Get("Authorization") != "")
 		}
 		io.WriteString(w, `{"schema_version":"v1","environment":"private-environment","regions":{}}`)
@@ -32,7 +32,7 @@ func TestHTTPFetcherTraceIsInvocationScoped(t *testing.T) {
 		if enabled {
 			ctx = httpdebug.WithTrace(ctx, &trace, 6)
 		}
-		manifest, err := fetcher.Fetch(ctx, server.URL+"/manifest")
+		manifest, err := fetcher.Fetch(ctx, server.URL+"/v1/regions.json", ParseLegacyV1Manifest)
 		if err != nil || manifest.Environment != "private-environment" {
 			t.Fatalf("manifest = %+v, error = %v", manifest, err)
 		}
