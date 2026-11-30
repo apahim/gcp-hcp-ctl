@@ -47,11 +47,6 @@ func TestShouldCreateFirewallRule(t *testing.T) {
 			expected: false,
 		},
 		{
-			name:     "When version is a 4.y GA release it should create the rule because 4.y has no CPO firewall code",
-			version:  "4.23.0",
-			expected: true,
-		},
-		{
 			name:     "When version is 5.1.0 it should not create the rule because CPO owns it",
 			version:  "5.1.0",
 			expected: false,
@@ -64,11 +59,6 @@ func TestShouldCreateFirewallRule(t *testing.T) {
 		{
 			name:     "When version is unset it should create the rule as the safe default",
 			version:  "",
-			expected: true,
-		},
-		{
-			name:     "When version is a 4.y release it should create the rule",
-			version:  "4.22.0-rc.5",
 			expected: true,
 		},
 		{

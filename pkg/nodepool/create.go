@@ -30,13 +30,13 @@ func newCreateCmd() *cobra.Command {
 		Long: `Create a nodepool in a cluster via the platform API server.
 
   gcphcpctl nodepool create my-nodepool --cluster my-cluster \
-    --zone us-central1-a --subnet my-subnet --version 4.22.0 --replicas 2
+    --zone us-central1-a --subnet my-subnet --version 5.0.0 --replicas 2
   gcphcpctl nodepool create workers --cluster my-cluster \
-    --zone us-central1-a --subnet my-subnet --version 4.22.0 \
+    --zone us-central1-a --subnet my-subnet --version 5.0.0 \
     --replicas 3 --instance-type n2-standard-8 --disk-size 200
   gcphcpctl nodepool create workers --cluster my-cluster \
     --zone us-central1-a --subnet my-subnet \
-    --replicas 2 --version 4.22.0-rc.5 --channel-group candidate`,
+    --replicas 2 --version 5.0.0 --channel-group candidate`,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 {
 				return fmt.Errorf("nodepool name is required\n\nUsage: %s", cmd.UseLine())
@@ -56,7 +56,7 @@ func newCreateCmd() *cobra.Command {
 	cmd.Flags().StringVar(&opts.diskType, "disk-type", "pd-balanced", "Boot disk type: pd-standard, pd-ssd, pd-balanced")
 	cmd.Flags().StringVar(&opts.zone, "zone", "", "GCP zone")
 	cmd.Flags().StringVar(&opts.subnet, "subnet", "", "GCP subnet name")
-	cmd.Flags().StringVar(&opts.version, "version", "", "OCP version (e.g. 4.22.0-rc.5) (required)")
+	cmd.Flags().StringVar(&opts.version, "version", "", "OCP version (e.g. 5.0.0) (required)")
 	cmd.Flags().StringVar(&opts.channelGroup, "channel-group", "stable", "Channel group: stable, fast, candidate, eus")
 	cmd.Flags().StringVarP(&opts.outputFmt, "output", "o", "text", "Output format: text, json, yaml")
 
@@ -113,7 +113,7 @@ func (o *createOptions) validate() error {
 	// The platform-api-server requires spec.release.version and channelGroup
 	// (both minLength=1, no server-side defaulting from the parent cluster).
 	if o.version == "" {
-		return fmt.Errorf("--version is required (e.g. --version 4.22.0)")
+		return fmt.Errorf("--version is required (e.g. --version 5.0.0)")
 	}
 	return nil
 }

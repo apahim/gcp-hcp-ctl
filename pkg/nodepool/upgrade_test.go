@@ -21,13 +21,13 @@ func TestUpgradeCommandPatch(t *testing.T) {
 		startSet   bool
 		jsonOutput bool
 	}{
-		{name: "omitted start time preserves schedule", args: []string{"workers", "--version", "4.22.16"}},
-		{name: "explicit clear sends null", args: []string{"workers", "--version", "4.22.16", "--clear-start-time"}, startSet: true},
-		{name: "false clear flag preserves schedule", args: []string{"workers", "--version", "4.22.16", "--clear-start-time=false"}},
-		{name: "structured response", args: []string{"workers", "--version", "4.22.16", "-o", "json"}, jsonOutput: true},
+		{name: "omitted start time preserves schedule", args: []string{"workers", "--version", "5.0.16"}},
+		{name: "explicit clear sends null", args: []string{"workers", "--version", "5.0.16", "--clear-start-time"}, startSet: true},
+		{name: "false clear flag preserves schedule", args: []string{"workers", "--version", "5.0.16", "--clear-start-time=false"}},
+		{name: "structured response", args: []string{"workers", "--version", "5.0.16", "-o", "json"}, jsonOutput: true},
 		{name: "candidate release", args: []string{"workers", "--version", "5.1.0-ec.2"}},
-		{name: "scheduled UTC time", args: []string{"workers", "--version", "4.22.16", "--start-time", "2026-12-01T03:00:00Z"}, start: "2026-12-01T03:00:00Z", startSet: true},
-		{name: "scheduled normalizes time", args: []string{"workers", "--version", "4.22.16", "--start-time", "2026-11-06T04:00:00+01:00"}, start: "2026-11-06T03:00:00Z", startSet: true},
+		{name: "scheduled UTC time", args: []string{"workers", "--version", "5.0.16", "--start-time", "2026-12-01T03:00:00Z"}, start: "2026-12-01T03:00:00Z", startSet: true},
+		{name: "scheduled normalizes time", args: []string{"workers", "--version", "5.0.16", "--start-time", "2026-11-06T04:00:00+01:00"}, start: "2026-11-06T03:00:00Z", startSet: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
@@ -57,7 +57,7 @@ func TestUpgradeCommandPatch(t *testing.T) {
 					t.Errorf("upgradeStartTime = %#v (present=%t), want %#v (present=%t)", start, present, tc.start, tc.startSet)
 				}
 				w.Header().Set("Content-Type", "application/json")
-				if err := json.NewEncoder(w).Encode(map[string]any{"apiVersion": "gcp.managed.openshift.io/v1", "kind": "NodePool", "metadata": map[string]any{"name": "workers"}, "spec": map[string]any{"release": release}, "status": map[string]any{"version": "4.22.14"}}); err != nil {
+				if err := json.NewEncoder(w).Encode(map[string]any{"apiVersion": "gcp.managed.openshift.io/v1", "kind": "NodePool", "metadata": map[string]any{"name": "workers"}, "spec": map[string]any{"release": release}, "status": map[string]any{"version": "5.0.14"}}); err != nil {
 					t.Errorf("encoding nodepool response: %v", err)
 				}
 			}))
@@ -82,7 +82,7 @@ func TestUpgradeCommandPatch(t *testing.T) {
 				if err := json.Unmarshal(out.Bytes(), &pool); err != nil {
 					t.Fatal(err)
 				}
-				if pool.Name != "workers" || pool.Spec.Release.Version != tc.args[2] || pool.Status.Version != "4.22.14" {
+				if pool.Name != "workers" || pool.Spec.Release.Version != tc.args[2] || pool.Status.Version != "5.0.14" {
 					t.Fatalf("unexpected response: %#v", pool)
 				}
 			} else if want := "Nodepool upgrade requested for workers (target " + tc.args[2] + ").\n"; out.String() != want {
@@ -94,18 +94,18 @@ func TestUpgradeCommandPatch(t *testing.T) {
 
 func TestUpgradeCommandInvalidInput(t *testing.T) {
 	for _, args := range [][]string{
-		{"workers", "--version", "4.22.16", "--start-time", ""},
-		{"workers", "--version", "4.22.16", "--start-time", "2026-11-20T03:00:00Z", "--clear-start-time"},
-		{"workers", "--version", "4.22.16", "--start-time", "2026-12-01T03:00:00.900Z"},
-		{"workers", "--version", "4.22.16", "--start-time", "2026-12-01T04:00:00.900+01:00"},
-		{"workers", "--version", "4.22.16", "--start-time", "2026-12-01T03:00:00.000Z"},
-		{"workers", "--version", "4.22.16", "--start-time", "2026-12-01T03:00:00,900Z"},
-		{"workers", "--version", "4.22.16", "--start-time", "2026-12-01T03:00:00.0000000001Z"},
-		{"workers", "--version", " v4.22.16"},
-		{"workers", "--version", " 4.22.16"},
-		{"workers", "--version", "4.22.16 "},
-		{"workers", "--version", "\tv4.22.16"},
-		{}, {"workers"}, {"workers", "--version", "invalid"}, {"workers", "--version", "4.22"}, {"workers", "--version", "v4.22.16"}, {"workers", "--version", "4.22.16+build"}, {"workers", "--version", "4.22.16", "--start-time", "tomorrow"}, {"workers", "extra", "--version", "4.22.16"},
+		{"workers", "--version", "5.0.16", "--start-time", ""},
+		{"workers", "--version", "5.0.16", "--start-time", "2026-11-20T03:00:00Z", "--clear-start-time"},
+		{"workers", "--version", "5.0.16", "--start-time", "2026-12-01T03:00:00.900Z"},
+		{"workers", "--version", "5.0.16", "--start-time", "2026-12-01T04:00:00.900+01:00"},
+		{"workers", "--version", "5.0.16", "--start-time", "2026-12-01T03:00:00.000Z"},
+		{"workers", "--version", "5.0.16", "--start-time", "2026-12-01T03:00:00,900Z"},
+		{"workers", "--version", "5.0.16", "--start-time", "2026-12-01T03:00:00.0000000001Z"},
+		{"workers", "--version", " v5.0.16"},
+		{"workers", "--version", " 5.0.16"},
+		{"workers", "--version", "5.0.16 "},
+		{"workers", "--version", "\tv5.0.16"},
+		{}, {"workers"}, {"workers", "--version", "invalid"}, {"workers", "--version", "5.0"}, {"workers", "--version", "v5.0.16"}, {"workers", "--version", "5.0.16+build"}, {"workers", "--version", "5.0.16", "--start-time", "tomorrow"}, {"workers", "extra", "--version", "5.0.16"},
 	} {
 		calls := 0
 		err, _, _ := executeNodepoolServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -122,7 +122,7 @@ func TestUpgradeCommandInvalidInput(t *testing.T) {
 }
 
 func TestUpgradeCommandDoesNotLeakAPIError(t *testing.T) {
-	err, out, stderr := executeNodepoolError(t, 403, `{"error":"Bearer synthetic-token alice@example.invalid"}`, "upgrade", "workers", "--version", "4.22.16")
+	err, out, stderr := executeNodepoolError(t, 403, `{"error":"Bearer synthetic-token alice@example.invalid"}`, "upgrade", "workers", "--version", "5.0.16")
 	if err == nil || err.Error() != "requesting nodepool upgrade: permission denied" || out != "" {
 		t.Fatalf("error=%v, stdout=%q", err, out)
 	}
@@ -134,7 +134,7 @@ func TestUpgradeCommandDoesNotLeakAPIError(t *testing.T) {
 func TestUpgradeCommandReportsAdmissionRejection(t *testing.T) {
 	err, out, _ := executeNodepoolError(t, http.StatusUnprocessableEntity,
 		`{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Invalid","message":"release settings are locked during an upgrade"}`,
-		"upgrade", "workers", "--version", "4.22.17")
+		"upgrade", "workers", "--version", "5.0.17")
 	if err == nil || err.Error() != "requesting nodepool upgrade: invalid request" || out != "" {
 		t.Fatalf("error=%v, stdout=%q", err, out)
 	}

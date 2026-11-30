@@ -41,7 +41,7 @@ func TestValidateVersion(t *testing.T) {
 			Spec: gcpv1.VersionSpec{ChannelGroups: []string{"fast", "stable"}},
 		}}
 
-		if err := validateVersion(context.Background(), versions, "4.22.13", "stable"); err != nil {
+		if err := validateVersion(context.Background(), versions, "5.0.13", "stable"); err != nil {
 			t.Fatalf("expected no error, got %v", err)
 		}
 	})
@@ -51,7 +51,7 @@ func TestValidateVersion(t *testing.T) {
 			Spec: gcpv1.VersionSpec{ChannelGroups: []string{"candidate", "fast"}},
 		}}
 
-		err := validateVersion(context.Background(), versions, "4.22.14", "stable")
+		err := validateVersion(context.Background(), versions, "5.0.14", "stable")
 		if err == nil || !strings.Contains(err.Error(), `not available in channel group "stable"`) {
 			t.Fatalf("expected channel-group validation error, got %v", err)
 		}
@@ -62,7 +62,7 @@ func TestValidateVersion(t *testing.T) {
 			Spec: gcpv1.VersionSpec{ChannelGroups: []string{"fast", "stable"}},
 		}}
 
-		err := validateVersion(context.Background(), versions, "4.22.13", "")
+		err := validateVersion(context.Background(), versions, "5.0.13", "")
 		if err == nil || !strings.Contains(err.Error(), `not available in channel group ""`) {
 			t.Fatalf("expected empty channel-group validation error, got %v", err)
 		}
@@ -71,11 +71,11 @@ func TestValidateVersion(t *testing.T) {
 	t.Run("When version does not exist it should report that it is unsupported", func(t *testing.T) {
 		versions := &fakeVersionClient{err: apierrors.NewNotFound(
 			schema.GroupResource{Group: gcpv1.GroupVersion.Group, Resource: "versions"},
-			"4.21.0",
+			"5.0.0",
 		)}
 
-		err := validateVersion(context.Background(), versions, "4.21.0", "stable")
-		if err == nil || err.Error() != `version "4.21.0" is not supported` {
+		err := validateVersion(context.Background(), versions, "5.0.0", "stable")
+		if err == nil || err.Error() != `version "5.0.0" is not supported` {
 			t.Fatalf("expected unsupported-version error, got %v", err)
 		}
 	})
@@ -83,7 +83,7 @@ func TestValidateVersion(t *testing.T) {
 	t.Run("When the API request fails it should preserve the cause", func(t *testing.T) {
 		versions := &fakeVersionClient{err: errors.New("API unavailable")}
 
-		err := validateVersion(context.Background(), versions, "4.22.13", "stable")
+		err := validateVersion(context.Background(), versions, "5.0.13", "stable")
 		if err == nil || !strings.Contains(err.Error(), "API unavailable") {
 			t.Fatalf("expected API error, got %v", err)
 		}
@@ -96,9 +96,9 @@ func TestValidateVersionLiveErrors(t *testing.T) {
 		code int
 		want string
 	}{
-		{"unauthorized", http.StatusUnauthorized, `validating version "4.21.0": not authenticated`},
-		{"forbidden", http.StatusForbidden, `validating version "4.21.0": permission denied`},
-		{"not found", http.StatusNotFound, `version "4.21.0" is not supported`},
+		{"unauthorized", http.StatusUnauthorized, `validating version "5.0.0": not authenticated`},
+		{"forbidden", http.StatusForbidden, `validating version "5.0.0": permission denied`},
+		{"not found", http.StatusNotFound, `version "5.0.0" is not supported`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -112,7 +112,7 @@ func TestValidateVersionLiveErrors(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := validateVersion(context.Background(), client.Versions(), "4.21.0", "stable"); err == nil || err.Error() != tt.want {
+			if err := validateVersion(context.Background(), client.Versions(), "5.0.0", "stable"); err == nil || err.Error() != tt.want {
 				t.Fatalf("error = %v, want %q", err, tt.want)
 			}
 		})
@@ -280,7 +280,7 @@ func TestAssemblePayload(t *testing.T) {
 			region:         "us-central1",
 			endpointAccess: "PublicAndPrivate",
 			oidcEndpoint:   "https://oidc.example.com",
-			version:        "4.22.0",
+			version:        "5.0.0",
 			channelGroup:   "candidate",
 		}
 
@@ -301,8 +301,8 @@ func TestAssemblePayload(t *testing.T) {
 		if cluster.Spec.InfraID != "test-infra" {
 			t.Errorf("expected infraID 'test-infra', got %q", cluster.Spec.InfraID)
 		}
-		if cluster.Spec.Release.Version != "4.22.0" {
-			t.Errorf("expected version '4.22.0', got %q", cluster.Spec.Release.Version)
+		if cluster.Spec.Release.Version != "5.0.0" {
+			t.Errorf("expected version '5.0.0', got %q", cluster.Spec.Release.Version)
 		}
 		if cluster.Spec.Release.ChannelGroup != "candidate" {
 			t.Errorf("expected channelGroup 'candidate', got %q", cluster.Spec.Release.ChannelGroup)
@@ -387,7 +387,7 @@ func TestBuildPayloadFromConfigs(t *testing.T) {
 			region:         "us-central1",
 			endpointAccess: "PublicAndPrivate",
 			oidcEndpoint:   "https://oidc.test",
-			version:        "4.21.0",
+			version:        "5.0.0",
 			channelGroup:   "stable",
 		}
 
@@ -495,7 +495,7 @@ func TestAssemblePayloadIngress(t *testing.T) {
 			region:         "us-central1",
 			endpointAccess: "PublicAndPrivate",
 			oidcEndpoint:   "https://oidc.example.com",
-			version:        "4.22.0",
+			version:        "5.0.0",
 			channelGroup:   "candidate",
 		}
 	}
@@ -612,7 +612,7 @@ func TestBuildPayloadFromConfigsIngress(t *testing.T) {
 		infraID:        "generated-id",
 		endpointAccess: "PublicAndPrivate",
 		oidcEndpoint:   "https://oidc.test",
-		version:        "4.21.0",
+		version:        "5.0.0",
 		channelGroup:   "stable",
 	}
 
