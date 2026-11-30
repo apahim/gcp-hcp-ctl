@@ -134,10 +134,10 @@ github.com/modern-go/reflect2 v1.0.3-0.20250322232337-35a7c28c31ee h1:W5t00kpgFd
 github.com/modern-go/reflect2 v1.0.3-0.20250322232337-35a7c28c31ee/go.mod h1:yWuevngMOJpCy52FWWMvUC8ws7m/LJsjYzDa0/r8luk=
 github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 h1:C3w9PqII01/Oq1c1nUAm88MOHcQC9l5mIlSMApZMrHA=
 github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822/go.mod h1:+n7T8mK8HuQTcFwEeznm/DIxMOiR9yIdICNftLE1DvQ=
-github.com/openshift-online/gecko/orlop v0.0.0-20261126205048-98da8e763b9b h1:IGlb3yQqdO+6TUTZT0sFWNd/LGRX4YvfLGU+KRSFuIw=
-github.com/openshift-online/gecko/orlop v0.0.0-20261126205048-98da8e763b9b/go.mod h1:RrcOLucjOv/CuXnDMuqJ8cWSLxtzDr9KEg13phJg3oA=
-github.com/openshift-online/gecko/platform-api v0.0.0-20261126205048-98da8e763b9b h1:CB81auRaQNoJAbN5lvrNfL3y7fpTbiYXiH55AXEFuSc=
-github.com/openshift-online/gecko/platform-api v0.0.0-20261126205048-98da8e763b9b/go.mod h1:OfVKV3UlbdRbefaAxNu6O1J9Y2tS5gaOiKEzN17m/3I=
+github.com/openshift-online/gecko/orlop v0.0.0-20261127134929-a7e9bd98925b h1:n1r9tTJWNg1cwPZkv/HYLbdA0skvogmlinbHE+F4Weg=
+github.com/openshift-online/gecko/orlop v0.0.0-20261127134929-a7e9bd98925b/go.mod h1:RrcOLucjOv/CuXnDMuqJ8cWSLxtzDr9KEg13phJg3oA=
+github.com/openshift-online/gecko/platform-api v0.0.0-20261127134929-a7e9bd98925b h1:mNUXaK9GNje1I76iEy/ZtY3qg5GsC4JQtZUJfHsDNy4=
+github.com/openshift-online/gecko/platform-api v0.0.0-20261127134929-a7e9bd98925b/go.mod h1:OfVKV3UlbdRbefaAxNu6O1J9Y2tS5gaOiKEzN17m/3I=
 github.com/pandatix/go-abnf v0.5.5 h1:EXex5KkRQx4Dm6GnpAcQnIMBs9KiK0uf8p/wq+4t9PM=
 github.com/pandatix/go-abnf v0.5.5/go.mod h1:AE0KD3/VNoCjGzc1gqetRKshbI4SYErXQ/8kPenR5mc=
 github.com/planetscale/vtprotobuf v0.6.1-0.20260702190614-8ae5a48058df h1:x2ymdov8jnZLDPfI+VVcf/ZvzuZ2u36ieXTuQASMkWI=
