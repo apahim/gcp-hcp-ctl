@@ -215,7 +215,7 @@ func TestGetAndListFormats(t *testing.T) {
 					t.Fatalf("%v %s", err, stderr)
 				}
 				if format == "text" {
-					if command == "get" && !strings.Contains(out, "  - "+formattedName(t, condition)) {
+					if command == "get" && !strings.Contains(out, "  - "+encodedCondition(t, condition)) {
 						t.Fatal(out)
 					}
 					if command == "list" && (!strings.Contains(out, `line one\n\t`) || strings.Contains(out, condition)) {
@@ -392,7 +392,7 @@ func TestMutationOutputUsesReturnedCondition(t *testing.T) {
 					t.Fatalf("%v %q %q", err, out, stderr)
 				}
 				if format == "text" {
-					if stderr != "" || !strings.Contains(out, "Conditions:\n  - "+formattedName(t, actual)+"\n") || strings.Contains(out, "client value") {
+					if stderr != "" || !strings.Contains(out, "Conditions:\n  - "+encodedCondition(t, actual)+"\n") || strings.Contains(out, "client value") {
 						t.Fatalf("%q %q", out, stderr)
 					}
 					return
@@ -432,14 +432,6 @@ func wireConditions(value string) []any {
 	return []any{map[string]any{"key": "name", "operator": "In", "values": []any{value}}}
 }
 func encodedCondition(t *testing.T, value string) string {
-	t.Helper()
-	b, err := json.Marshal(value)
-	if err != nil {
-		t.Fatalf("encoding condition: %v", err)
-	}
-	return "name In [" + string(b) + "]"
-}
-func formattedName(t *testing.T, value string) string {
 	t.Helper()
 	b, err := json.Marshal(value)
 	if err != nil {

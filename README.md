@@ -710,12 +710,16 @@ not a fabricated deleted object or complete principal revocation.
 
 #### RoleBinding conditions
 
-Platform API and matching Orlop are pinned to upstream Gecko commit
-`a7e9bd98925bf0371d233e91356c714b9e3f7a19`
-(`v0.0.0-20261127134929-a7e9bd98925b`), which includes structured conditions
-and nonempty requirement-values validation. No fork or local module replacement
-is required. Deploy a compatible structured-conditions server before using
-these commands.
+**Upgrading from raw Cedar conditions:** The updated Gecko server ignores
+legacy raw `condition` expressions; they are not combined with structured
+`conditions`. A binding with only a legacy raw condition therefore becomes
+unconditional within its existing role and namespace scope. To retain the
+intended restrictions, update the RoleBinding with structured `--condition`
+requirements, or delete and recreate it with structured conditions. Review the
+translation because arbitrary Cedar expressions may not have a structured
+equivalent. Verify the resulting allowed and denied access, and keep a separate
+administrator grant while making access changes. Upgrading the CLI alone does
+not change server-side enforcement.
 
 Each repeatable `--condition` supplies one requirement. Requirements are ANDed,
 including repeated keys; values within an In requirement are alternatives.
@@ -729,20 +733,20 @@ are preserved; no name/region identifier validation is performed locally.
 
 ```sh
 # Two requirements, ANDed; alternatives within a requirement.
-gcphcpctl rolebinding create regional-viewer \
+gcphcpctl --project customer-project rolebinding create regional-viewer \
   --subject alice@example.com --platform-role cluster-viewer \
   --condition 'region In ["us-east1", "europe-*"]' \
   --condition 'name In ["demo-*"]'
 
 # Replace the complete list, not append.
-gcphcpctl rolebinding update regional-viewer \
+gcphcpctl --project customer-project rolebinding update regional-viewer \
   --condition 'region NotIn ["us-central1"]'
 
 # Clear restrictions, broadening this grant.
-gcphcpctl rolebinding update regional-viewer --clear-conditions
+gcphcpctl --project customer-project rolebinding update regional-viewer --clear-conditions
 
 # Preserve conditions during an unrelated update.
-gcphcpctl rolebinding update regional-viewer --subject bob@example.com
+gcphcpctl --project customer-project rolebinding update regional-viewer --subject bob@example.com
 ```
 
 Shell single quotes protect JSON quotes, spaces, commas and stars; apostrophes
