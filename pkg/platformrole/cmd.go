@@ -36,7 +36,7 @@ func newCommand(resolver regionResolver) *cobra.Command {
 		RunE:  func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 		Use:   "platformrole",
 		Short: "Discover platform roles and their permissions",
-		Long:  "List and inspect system-managed platform roles. All authenticated users can read the catalog. Project values from flags, environment, and config are accepted but ignored; --env and --region select the service instance. Role definitions are managed privately, not through this command.",
+		Long:  "List and inspect system-managed platform roles. All authenticated users can read the catalog. Project values from flags, environment, and config are accepted but ignored; --region selects the service instance. Role definitions are managed privately, not through this command.",
 	}
 	group.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
 		if parent := group.Parent(); parent != nil && parent.PersistentPreRunE != nil {

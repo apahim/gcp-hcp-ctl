@@ -21,29 +21,23 @@ type listedRegion struct {
 func newListCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "list",
-		Short: "List regions advertised by an environment's discovery manifest",
-		Long: `List the regions published in an environment's endpoint-discovery manifest.
+		Short: "List regions available in the current environment",
+		Long: `List the regions published in the endpoint-discovery manifest for the current
+environment.
 
 The default text output shows only the region names — the values you pass to
 --region. Endpoints (platform API, OIDC issuer) are resolved automatically, so
-they are omitted here; use -o json or -o yaml to see the full per-region detail.
-
-The environment selects which manifest to fetch:
-
-  gcphcpctl regions list --env integration
-
-For a shared dev sector or an ephemeral CI run, pass the discovery subdomain as
---env (e.g. --env <infra-id>.dev).`,
+they are omitted here; use -o json or -o yaml to see the full per-region detail.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			// The persistent --env flag is declared on the root command and already
-			// merged with the config file by the root PersistentPreRunE, so reading
-			// it here honors flag > env > config precedence.
+			// The persistent environment flag is declared on the root command and
+			// already merged with the config file by the root PersistentPreRunE, so
+			// reading it here honors flag > env > config precedence.
 			environment, _ := cmd.Flags().GetString("environment")
 			outputFmt, _ := cmd.Flags().GetString("output")
 
 			if environment == "" {
-				return fmt.Errorf("--env is required to locate the discovery manifest")
+				return fmt.Errorf("no environment is configured to locate the discovery manifest")
 			}
 
 			resolver := discovery.NewResolver()

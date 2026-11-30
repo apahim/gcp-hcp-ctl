@@ -108,7 +108,8 @@ func TestManifestURL(t *testing.T) {
 func TestEndpointRequiredError(t *testing.T) {
 	// The message names the missing input without exposing manifest internals.
 	// An explicit endpoint is an escape hatch even when an environment is set.
-	noJargon := []string{"platform API endpoint", "OIDC issuer"}
+	// Environment selection is hidden from help, so no message names its flag.
+	noJargon := []string{"platform API endpoint", "OIDC issuer", "--env", "--environment"}
 	tests := []struct {
 		name         string
 		kind         Kind
@@ -119,18 +120,18 @@ func TestEndpointRequiredError(t *testing.T) {
 		{
 			name:         "env set offers region or explicit endpoint",
 			environment:  "dev",
-			wantContains: []string{"--region is required", "GCPHCPCTL_REGION", "--api-endpoint", "dev"},
+			wantContains: []string{"--region is required", "GCPHCPCTL_REGION", "--api-endpoint"},
 			wantAbsent:   noJargon,
 		},
 		{
 			name:         "no env offers discovery or an explicit API endpoint",
-			wantContains: []string{"--env", "--region", "--api-endpoint", "GCPHCPCTL_API_ENDPOINT", "api_endpoint"},
+			wantContains: []string{"--region", "--api-endpoint", "GCPHCPCTL_API_ENDPOINT", "api_endpoint"},
 			wantAbsent:   noJargon,
 		},
 		{
 			name:         "no env, OIDC kind names the OIDC escape hatch, not the API one",
 			kind:         KindOIDC,
-			wantContains: []string{"--env", "--oidc-endpoint", "GCPHCPCTL_OIDC_ENDPOINT", "oidc_endpoint"},
+			wantContains: []string{"--region", "--oidc-endpoint", "GCPHCPCTL_OIDC_ENDPOINT", "oidc_endpoint"},
 			wantAbsent:   append([]string{"GCPHCPCTL_API_ENDPOINT"}, noJargon...),
 		},
 	}
@@ -375,8 +376,8 @@ func TestRegion(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected error for region not in manifest")
 		}
-		if !strings.Contains(err.Error(), "europe-west1") || !strings.Contains(err.Error(), "gcphcpctl regions list --env integration") {
-			t.Errorf("error should name the region and suggest the regions list command, got %v", err)
+		if !strings.Contains(err.Error(), "europe-west1") || !strings.Contains(err.Error(), "gcphcpctl regions list") || strings.Contains(err.Error(), "--env") {
+			t.Errorf("error should name the region and suggest the regions list command without naming the hidden flag, got %v", err)
 		}
 	})
 }
@@ -390,7 +391,7 @@ func TestFetchManifest(t *testing.T) {
 			environment string
 			devHint     string
 		}{
-			{environment: "dev", devHint: "\nFor shared dev environments, use --env <infra-id>.dev."},
+			{environment: "dev", devHint: "\nFor a shared dev environment, select it with GCPHCPCTL_ENVIRONMENT=<infra-id>.dev or the environment config key."},
 			{environment: "integration"},
 		} {
 			t.Run(tc.environment, func(t *testing.T) {
@@ -653,7 +654,7 @@ func TestAuthorizationResolution(t *testing.T) {
 		t.Fatalf("explicit endpoint still fetched discovery: %v", overrideFetcher.callsByURL)
 	}
 	withoutEnv, err := newResolver(overrideFetcher).Authorization(ctx, &config.Config{Region: "us-central1"})
-	if withoutEnv.Endpoint != "" || err == nil || !strings.Contains(err.Error(), "--env") {
+	if withoutEnv.Endpoint != "" || err == nil || !strings.Contains(err.Error(), "GCPHCPCTL_ENVIRONMENT") || strings.Contains(err.Error(), "--env") {
 		t.Fatalf("missing environment: %+v, %v", withoutEnv, err)
 	}
 

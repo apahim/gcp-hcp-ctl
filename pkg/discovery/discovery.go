@@ -7,8 +7,9 @@
 //
 // {env} is a short label: a known environment name maps to its abbreviation
 // (integration -> int), while any other value — a shared dev sector, an
-// ephemeral CI run — is used verbatim. That lets one --env value target any
-// discovery manifest under gcp-hcp.devshift.net without a separate URL override.
+// ephemeral CI run — is used verbatim. That lets one environment value target
+// any discovery manifest under gcp-hcp.devshift.net without a separate URL
+// override.
 //
 // The manifest is advisory, not authoritative: it tells a client which endpoints
 // to try, but the platform API server still enforces access. Callers that
@@ -53,8 +54,8 @@ const defaultFetchTimeout = 10 * time.Second
 const maxManifestBytes = 1 << 20
 
 // discoveryDomain is the trusted parent domain for both the manifest URL and
-// every endpoint the manifest advertises. It is fixed so that neither an --env
-// value nor a manifest entry can redirect the CLI off this domain.
+// every endpoint the manifest advertises. It is fixed so that neither an
+// environment value nor a manifest entry can redirect the CLI off this domain.
 const discoveryDomain = "gcp-hcp.devshift.net"
 
 // Kind selects which endpoint of a region entry to resolve.
@@ -120,14 +121,15 @@ var knownEnvLabels = map[string]string{
 }
 
 // envLabelPattern matches one or more dot-separated DNS labels (lowercase
-// alphanumeric and hyphens). It bounds a pass-through --env value so it can only
-// extend the discovery hostname — never alter the scheme, the domain suffix, or
-// the path.
+// alphanumeric and hyphens). It bounds a pass-through environment value so it
+// can only extend the discovery hostname — never alter the scheme, the domain
+// suffix, or the path.
 var envLabelPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$`)
 
-// envLabel resolves an --env value to its discovery subdomain label. A known
-// environment name maps to its short form; any other value is used verbatim, so
-// a shared dev sector or an ephemeral CI run is reachable with a single --env:
+// envLabel resolves an environment value to its discovery subdomain label. A
+// known environment name maps to its short form; any other value is used
+// verbatim, so a shared dev sector or an ephemeral CI run is reachable with a
+// single environment value:
 //
 //	integration          -> discovery.int.gcp-hcp.devshift.net
 //	<infra-id>.dev       -> discovery.<infra-id>.dev.gcp-hcp.devshift.net
@@ -140,7 +142,7 @@ func envLabel(environment string) string {
 	return normalized
 }
 
-// manifestBaseURL validates an --env value and returns its trusted HTTPS origin.
+// manifestBaseURL validates an environment value and returns its trusted HTTPS origin.
 func manifestBaseURL(environment string) (string, error) {
 	label := envLabel(environment)
 	if label == "" {
@@ -152,7 +154,7 @@ func manifestBaseURL(environment string) (string, error) {
 	return fmt.Sprintf("https://discovery.%s.%s", label, discoveryDomain), nil
 }
 
-// ManifestURL builds the discovery manifest URL for an --env value.
+// ManifestURL builds the discovery manifest URL for an environment value.
 func ManifestURL(environment string) (string, error) {
 	baseURL, err := manifestBaseURL(environment)
 	if err != nil {
@@ -181,13 +183,13 @@ func EndpointRequiredError(kind Kind, environment string) error {
 		endpointFlag = "--oidc-endpoint"
 	}
 	if environment != "" {
-		return fmt.Errorf("--region is required for endpoint discovery with --env %q (set --region, GCPHCPCTL_REGION, or region in config; or use %s to bypass discovery)", environment, endpointFlag)
+		return fmt.Errorf("--region is required for endpoint discovery (set --region, GCPHCPCTL_REGION, or region in config; or use %s to bypass discovery)", endpointFlag)
 	}
 	endpointHint := "GCPHCPCTL_API_ENDPOINT or api_endpoint in config"
 	if kind == KindOIDC {
 		endpointHint = "GCPHCPCTL_OIDC_ENDPOINT or oidc_endpoint in config"
 	}
-	return fmt.Errorf("no endpoint available: set --env and --region for discovery (or GCPHCPCTL_ENVIRONMENT / GCPHCPCTL_REGION or config), or set an explicit endpoint via %s, %s", endpointFlag, endpointHint)
+	return fmt.Errorf("no endpoint available: set --region (or GCPHCPCTL_REGION or region in config) for discovery, or set an explicit endpoint via %s, %s", endpointFlag, endpointHint)
 }
 
 // Resolver resolves endpoints via endpoint discovery. A resolver serves a single
@@ -234,8 +236,8 @@ func (resolver *Resolver) Region(ctx context.Context, cfg *config.Config) (Regio
 	if !found {
 		// Point the user at the single actionable next step — the command that
 		// lists valid regions — rather than inlining the region list.
-		return RegionInfo{}, fmt.Errorf("region %q is not available in env %q; run 'gcphcpctl regions list --env %s' to see available regions",
-			cfg.Region, cfg.Environment, cfg.Environment)
+		return RegionInfo{}, fmt.Errorf("region %q is not available for the selected environment; run 'gcphcpctl regions list' to see available regions",
+			cfg.Region)
 	}
 	if info.PlatformAPIEndpoint == "" {
 		info.PlatformAPIEndpoint = entry.PlatformAPIEndpoint
@@ -259,7 +261,7 @@ func (resolver *Resolver) Authorization(ctx context.Context, cfg *config.Config)
 		return AuthorizationInfo{Endpoint: cfg.APIEndpoint}, nil
 	}
 	if cfg.Environment == "" {
-		return AuthorizationInfo{}, fmt.Errorf("global authorization endpoint discovery requires --env or an explicit --api-endpoint")
+		return AuthorizationInfo{}, fmt.Errorf("global authorization endpoint discovery requires an environment (GCPHCPCTL_ENVIRONMENT or config) or an explicit --api-endpoint")
 	}
 	manifest, err := resolver.FetchManifest(ctx, cfg.Environment)
 	if err != nil {
@@ -354,7 +356,7 @@ type discoveryHostNotFoundError struct {
 func (err *discoveryHostNotFoundError) Error() string {
 	message := fmt.Sprintf("Could not load endpoint discovery for environment %q.\n  Host: %s\n  Cause: DNS lookup returned %q.\n\nCheck the environment name and whether its discovery DNS record is available.", err.environment, err.host, err.reason)
 	if envLabel(err.environment) == "dev" {
-		message += "\nFor shared dev environments, use --env <infra-id>.dev."
+		message += "\nFor a shared dev environment, select it with GCPHCPCTL_ENVIRONMENT=<infra-id>.dev or the environment config key."
 	}
 	return message
 }

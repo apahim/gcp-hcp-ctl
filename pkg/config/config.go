@@ -11,6 +11,13 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// DefaultEnvironment is the environment selected when no flag, environment
+// variable, or config file value supplies one. It is applied as the final
+// fallback in Resolve, never as the flag's default value: a non-empty pflag
+// default would always win the merge and mask the environment variable and the
+// config file.
+const DefaultEnvironment = "production"
+
 // Config holds CLI settings from a source or the resolved effective values.
 // omitempty keeps unset fields out of marshaled output (e.g. `gcphcpctl config`);
 // it does not affect loading.
@@ -142,7 +149,7 @@ func Resolve(flags, environment, file Config, outputFlagSet, verbosityFlagSet bo
 	resolved := Config{
 		Project:      firstNonEmpty(flags.Project, environment.Project, file.Project),
 		Region:       firstNonEmpty(flags.Region, environment.Region, file.Region),
-		Environment:  firstNonEmpty(flags.Environment, environment.Environment, file.Environment),
+		Environment:  firstNonEmpty(flags.Environment, environment.Environment, file.Environment, DefaultEnvironment),
 		APIEndpoint:  firstNonEmpty(flags.APIEndpoint, environment.APIEndpoint, file.APIEndpoint),
 		OIDCEndpoint: firstNonEmpty(flags.OIDCEndpoint, environment.OIDCEndpoint, file.OIDCEndpoint),
 		Output:       firstNonEmpty(file.Output, "text"),

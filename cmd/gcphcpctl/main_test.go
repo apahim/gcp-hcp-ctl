@@ -14,10 +14,10 @@ import (
 
 // TestMainExitsNonzeroOnCommandFailure checks that main() surfaces a failing
 // command's error to stderr exactly once (no cobra usage dump) and exits
-// non-zero. It uses the natural "no endpoint available" failure: `cluster list`
-// with neither a discovery environment nor an explicit endpoint fails in pre-run,
-// before any network call or credential lookup, so the test is hermetic and
-// deterministic.
+// non-zero. It uses the natural missing-region failure: `cluster list` resolves
+// to the default environment but has no region and no explicit endpoint, so it
+// fails in pre-run, before any network call or credential lookup, which keeps
+// the test hermetic and deterministic.
 func TestMainExitsNonzeroOnCommandFailure(t *testing.T) {
 	if os.Getenv("GCPHCPCTL_MAIN_TEST_CHILD") == "1" {
 		os.Args = []string{"gcphcpctl", "--config", os.Getenv("GCPHCPCTL_MAIN_TEST_CONFIG"), "cluster", "list"}
@@ -49,9 +49,10 @@ func TestMainExitsNonzeroOnCommandFailure(t *testing.T) {
 		t.Fatalf("unexpected stdout: %q", stdout.String())
 	}
 	// The command error is surfaced to stderr once, with no usage dump
-	// (SilenceUsage/SilenceErrors) and no successful-list output.
+	// (SilenceUsage/SilenceErrors), no successful-list output, and no reference
+	// to the hidden environment flag.
 	got := stderr.String()
-	if strings.Count(got, "no endpoint available") != 1 || strings.Contains(got, "Usage:") || strings.Contains(got, "No clusters found") {
+	if strings.Count(got, "--region is required for endpoint discovery") != 1 || strings.Contains(got, "Usage:") || strings.Contains(got, "No clusters found") || strings.Contains(got, "--env") {
 		t.Fatalf("unexpected command diagnostic: %q", got)
 	}
 }

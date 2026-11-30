@@ -404,6 +404,70 @@ func TestVerbosityHTTPInvocationIsolation(t *testing.T) {
 	}
 }
 
+// TestEnvironmentSelectionHiddenButFunctional checks the Private Preview posture:
+// environment selection stays available through the flag, its alias, the
+// environment variable, and the config file, but no help surface advertises it
+// and an unset environment resolves to production.
+func TestEnvironmentSelectionHiddenButFunctional(t *testing.T) {
+	for _, name := range []string{"GCPHCPCTL_ENVIRONMENT", "GCPHCPCTL_PROJECT", "GCPHCPCTL_REGION", "GCPHCPCTL_API_ENDPOINT", "GCPHCPCTL_OIDC_ENDPOINT"} {
+		t.Setenv(name, "")
+	}
+
+	renderHelp := func(args ...string) string {
+		t.Helper()
+		var out bytes.Buffer
+		root := newRootCmd()
+		root.SetOut(&out)
+		root.SetArgs(append(args, "--help"))
+		if err := root.Execute(); err != nil {
+			t.Fatalf("%v --help: %v", args, err)
+		}
+		return out.String()
+	}
+
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{name: "root"},
+		{name: "cluster list", args: []string{"cluster", "list"}},
+		{name: "regions list", args: []string{"regions", "list"}},
+		{name: "platformrole", args: []string{"platformrole"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			help := renderHelp(tc.args...)
+			for _, unwanted := range []string{"--env", "--environment", "GCPHCPCTL_ENVIRONMENT"} {
+				if strings.Contains(help, unwanted) {
+					t.Errorf("help advertises %q:\n%s", unwanted, help)
+				}
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{name: "default is production", want: "production"},
+		{name: "canonical flag still parses", args: []string{"--environment", "integration"}, want: "integration"},
+		{name: "alias still parses", args: []string{"--env", "int"}, want: "int"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			root := newRootCmd()
+			root.SetOut(&out)
+			root.SetArgs(append([]string{"config", "--config", filepath.Join(t.TempDir(), "missing.yaml")}, tc.args...))
+			if err := root.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(out.String(), "environment: "+tc.want) {
+				t.Errorf("effective config does not show environment %q:\n%s", tc.want, out.String())
+			}
+		})
+	}
+}
+
 func TestLoadConfigUpdatesPersistentOutputFlag(t *testing.T) {
 	configFile := filepath.Join(t.TempDir(), "config.yaml")
 	if err := os.WriteFile(configFile, []byte("output: yaml\n"), 0600); err != nil {

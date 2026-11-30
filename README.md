@@ -521,7 +521,7 @@ gcphcpctl cluster create my-cluster --region us-central1 --env integration \
 |------|---------|------------|-------------|
 | `--project` | `GCPHCPCTL_PROJECT` | `project` | GCP project ID |
 | `--region` | `GCPHCPCTL_REGION` | `region` | GCP region |
-| `--environment` / `--env` | `GCPHCPCTL_ENVIRONMENT` | `environment` / `env` | Environment for endpoint discovery |
+| `--environment` / `--env` (hidden) | `GCPHCPCTL_ENVIRONMENT` | `environment` / `env` | Environment for endpoint discovery; not shown in help (default: `production`) |
 | `--output` / `-o` | - | `output` | Output format: `text`, `json`, `yaml` |
 | `--v=N` / `-v=N` | `GCPHCPCTL_VERBOSITY` | `verbosity` | Nonnegative integer, default `0`; HTTP metadata at `6`, headers at `7`, JSON bodies at `8`, curl/timing at `9`, untruncated JSON at `10` |
 | `--api-endpoint` | `GCPHCPCTL_API_ENDPOINT` | `api_endpoint` | Explicit platform API endpoint; overrides discovery |
@@ -532,10 +532,11 @@ Config file location: `~/.gcphcpctl/config.yaml`
 ### Endpoint discovery
 
 `--env` selects the environment for endpoint discovery. Commands that target a
-region also use `--region`. `--env` accepts a known environment name
-(`integration`, `stage`, `production`) that maps to a discovery subdomain, or —
-for a shared dev sector or an ephemeral CI run — the discovery subdomain itself,
-e.g.:
+region also use `--region`. When no environment is selected by flag, environment
+variable, or config, the CLI uses `production`. `--env` accepts a known
+environment name (`integration`, `stage`, `production`) that maps to a discovery
+subdomain, or — for a shared dev sector or an ephemeral CI run — the discovery
+subdomain itself, e.g.:
 
 ```bash
 gcphcpctl regions list --env integration
@@ -649,10 +650,12 @@ The CLI has the following command categories:
   extraction into a standalone plugin binary (`gcphcpctl-ops`). A stub entry
   point exists at `cmd/ops/main.go` for when that separation is needed.
 
-All commands inherit global `--project`, `--region`, and `--environment` flags
-from the root command. Cluster and nodepool commands require either an explicit
-platform API endpoint or a discoverable region and environment. Configuration
-follows the priority: CLI flags > environment variables > config file.
+All commands inherit global `--project` and `--region` flags from the root
+command. Environment selection (default `production`) is available through
+`--environment`/`--env`, `GCPHCPCTL_ENVIRONMENT`, or config, but is hidden from
+help. Cluster and nodepool commands require either an explicit platform API
+endpoint or a discoverable region and environment. Configuration follows the
+priority: CLI flags > environment variables > config file.
 
 ## Related Repositories
 
