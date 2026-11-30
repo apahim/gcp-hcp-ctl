@@ -74,41 +74,6 @@ func (m *Manager) CreateNetwork(ctx context.Context) (*compute.Network, error) {
 	return m.client.GetNetwork(ctx, networkName)
 }
 
-// CreateFirewallRule creates the worker firewall rule in CPO's desired state,
-// including the ownership marker in its description, so the
-// control-plane-operator adopts the rule instead of reporting a conflict
-// (GCP-1221). networkType selects the Geneve overlay port; nodePortRange is the
-// cluster's service node port range.
-func (m *Manager) CreateFirewallRule(ctx context.Context, networkSelfLink, networkType, nodePortRange string) (*compute.Firewall, error) {
-	firewallName := m.formatFirewallName()
-	m.logger.Info("Creating firewall rule", "name", firewallName)
-
-	firewall := desiredFirewall(m.infraID, networkSelfLink, networkType, nodePortRange)
-	marker, err := ownershipMarker(m.infraID)
-	if err != nil {
-		return nil, err
-	}
-	firewall.Description = marker
-
-	if err := m.client.InsertFirewall(ctx, firewall); err != nil {
-		if isAlreadyExistsError(err) {
-			m.logger.Info("Firewall rule already exists", "name", firewallName)
-			existing, getErr := m.client.GetFirewall(ctx, firewallName)
-			if getErr != nil {
-				return nil, fmt.Errorf("failed to get existing firewall rule: %w", getErr)
-			}
-			if !hasOwnershipMarker(existing, m.infraID) {
-				m.logger.Info("WARNING: existing firewall rule is missing the control-plane-operator ownership marker; CPO will not adopt it", "name", firewallName)
-			}
-			return existing, nil
-		}
-		return nil, fmt.Errorf("failed to create firewall rule: %w", err)
-	}
-
-	m.logger.Info("Created firewall rule", "name", firewallName)
-	return m.client.GetFirewall(ctx, firewallName)
-}
-
 func (m *Manager) CreateSubnet(ctx context.Context, networkSelfLink, cidr string) (*compute.Subnetwork, error) {
 	subnetName := m.formatSubnetName()
 	m.logger.Info("Creating subnet", "name", subnetName, "cidr", cidr)
