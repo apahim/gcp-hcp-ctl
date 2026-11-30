@@ -12,6 +12,7 @@ metadata:
     appstudio.openshift.io/application: gcp-hcp-ctl
     appstudio.openshift.io/component: gcp-hcp-ctl
     pipelines.appstudio.openshift.io/type: build
+    release.appstudio.openshift.io/auto-release: "false"
   name: gcp-hcp-ctl-on-push
   namespace: gcp-hcp-tenant
 spec:
