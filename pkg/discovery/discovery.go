@@ -1,8 +1,9 @@
-// Package discovery resolves the platform API and OIDC issuer endpoints for a
-// (environment, region) pair by fetching a static endpoint-discovery manifest
-// published per environment (see gcp-hcp-infra GCP-1147):
+// Package discovery resolves regional and global endpoints from the static
+// endpoint-discovery manifest published per environment (see gcp-hcp-infra GCP-1147):
 //
-//	https://discovery.{env}.gcp-hcp.devshift.net/v1/regions.json
+//	https://discovery.{env}.gcp-hcp.devshift.net/v2/endpoints.json
+//
+// Environments without v2 temporarily use /v1/regions.json when v2 returns 404.
 //
 // {env} is a short label: a known environment name maps to its abbreviation
 // (integration -> int), while any other value — a shared dev sector, an
@@ -33,10 +34,14 @@ import (
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/httpdebug"
 )
 
-// manifestSchemaVersion is the only manifest schema version this client
-// understands. The manifest path is also versioned (/v1/regions.json), so a
-// breaking change ships as a new path plus a new value here.
-const manifestSchemaVersion = "v1"
+const (
+	// manifestVersion is the current discovery schema this CLI targets.
+	manifestVersion = 2
+	// legacyV1ManifestVersion is the pre-global-authz schema, resolved only as a
+	// fallback while the current schema is published across environments.
+	// TODO(GCP-1365): remove with v1 discovery.
+	legacyV1ManifestVersion = 1
+)
 
 // defaultFetchTimeout bounds a single manifest fetch. Discovery sits on the
 // cluster-create critical path, so a hung DNS/CDN lookup must fail fast rather
@@ -79,18 +84,24 @@ type RegionInfo struct {
 	PlatformAPIEndpoint string `json:"platform_api_endpoint" yaml:"platform_api_endpoint"`
 }
 
-// Manifest is the parsed endpoint-discovery document. Keys of Regions are the
-// public GCP region names (e.g. "us-central1").
+// Manifest holds endpoints from either discovery version. SchemaVersion is
+// normalized after parsing because v1 uses schema_version:"v1" and v2 uses
+// schemaVersion:2. Keys of Regions are public GCP region names.
 type Manifest struct {
-	SchemaVersion string                `json:"schema_version"`
+	SchemaVersion int                   `json:"-"`
 	Environment   string                `json:"environment"`
 	Regions       map[string]RegionInfo `json:"regions"`
+	Global        GlobalEndpoints       `json:"global"`
 }
 
-// Fetcher retrieves and parses a discovery manifest from a URL. It is an
-// interface so tests can supply a manifest without network access.
+type GlobalEndpoints struct {
+	AuthorizationEndpoint string `json:"authorization_endpoint"`
+}
+
+// Fetcher retrieves a discovery manifest from a URL and parses it with the
+// supplied parser. It is an interface so tests can avoid network access.
 type Fetcher interface {
-	Fetch(ctx context.Context, manifestURL string) (*Manifest, error)
+	Fetch(ctx context.Context, manifestURL string, parse func([]byte) (*Manifest, error)) (*Manifest, error)
 }
 
 // knownEnvLabels maps friendly environment names (and their common synonyms) to
@@ -129,10 +140,8 @@ func envLabel(environment string) string {
 	return normalized
 }
 
-// ManifestURL builds the discovery manifest URL for an --env value. The
-// discoveryDomain suffix and /v1/regions.json path are fixed, so the result is
-// always an HTTPS URL for a subdomain of the trusted discovery domain.
-func ManifestURL(environment string) (string, error) {
+// manifestBaseURL validates an --env value and returns its trusted HTTPS origin.
+func manifestBaseURL(environment string) (string, error) {
 	label := envLabel(environment)
 	if label == "" {
 		return "", fmt.Errorf("env is required to build the discovery manifest URL")
@@ -140,7 +149,26 @@ func ManifestURL(environment string) (string, error) {
 	if !envLabelPattern.MatchString(label) {
 		return "", fmt.Errorf("invalid env %q: must be an environment name or a discovery subdomain label", environment)
 	}
-	return fmt.Sprintf("https://discovery.%s.%s/v1/regions.json", label, discoveryDomain), nil
+	return fmt.Sprintf("https://discovery.%s.%s", label, discoveryDomain), nil
+}
+
+// ManifestURL builds the discovery manifest URL for an --env value.
+func ManifestURL(environment string) (string, error) {
+	baseURL, err := manifestBaseURL(environment)
+	if err != nil {
+		return "", err
+	}
+	return baseURL + "/v2/endpoints.json", nil
+}
+
+// manifestLegacyV1URL builds the pre-v2 discovery URL for temporary compatibility.
+// TODO(GCP-1365): remove with v1 discovery.
+func manifestLegacyV1URL(environment string) (string, error) {
+	baseURL, err := manifestBaseURL(environment)
+	if err != nil {
+		return "", err
+	}
+	return baseURL + "/v1/regions.json", nil
 }
 
 // EndpointRequiredError explains how to supply the endpoint a command needs.
@@ -162,14 +190,15 @@ func EndpointRequiredError(kind Kind, environment string) error {
 	return fmt.Errorf("no endpoint available: set --env and --region for discovery (or GCPHCPCTL_ENVIRONMENT / GCPHCPCTL_REGION or config), or set an explicit endpoint via %s, %s", endpointFlag, endpointHint)
 }
 
-// Resolver resolves endpoints via endpoint discovery, caching each fetched
-// manifest so resolving both the API and OIDC endpoints for one command issues
-// at most one network request per manifest URL.
+// Resolver resolves endpoints via endpoint discovery. A resolver serves a single
+// environment, so it caches that environment's manifest once and shares it across
+// regional and global lookups.
 type Resolver struct {
 	fetcher Fetcher
 
 	cacheMutex     sync.Mutex
-	manifestsByURL map[string]*Manifest
+	cachedEnv      string
+	cachedManifest *Manifest
 }
 
 // NewResolver returns a Resolver that fetches discovery manifests over HTTPS.
@@ -180,10 +209,7 @@ func NewResolver() *Resolver {
 // newResolver builds a Resolver around a specific Fetcher. Tests use it to inject
 // a fetcher that serves canned manifests without a network call.
 func newResolver(fetcher Fetcher) *Resolver {
-	return &Resolver{
-		fetcher:        fetcher,
-		manifestsByURL: make(map[string]*Manifest),
-	}
+	return &Resolver{fetcher: fetcher}
 }
 
 // Region returns the configured and discovered endpoints for a region. Explicit
@@ -220,29 +246,100 @@ func (resolver *Resolver) Region(ctx context.Context, cfg *config.Config) (Regio
 	return info, nil
 }
 
-// FetchManifest returns the full discovery manifest for an --env value. Results
-// are cached per URL, so a caller may mix FetchManifest and Region on one
-// Resolver without issuing duplicate network requests.
+// AuthorizationInfo is the API endpoint selected for Role and RoleBinding requests.
+type AuthorizationInfo struct {
+	Endpoint string
+}
+
+// Authorization selects the stable global endpoint from the shared discovery
+// manifest. A present v2 artifact without the global field is a configuration
+// error. An explicit API endpoint always takes precedence.
+func (resolver *Resolver) Authorization(ctx context.Context, cfg *config.Config) (AuthorizationInfo, error) {
+	if cfg.APIEndpoint != "" {
+		return AuthorizationInfo{Endpoint: cfg.APIEndpoint}, nil
+	}
+	if cfg.Environment == "" {
+		return AuthorizationInfo{}, fmt.Errorf("global authorization endpoint discovery requires --env or an explicit --api-endpoint")
+	}
+	manifest, err := resolver.FetchManifest(ctx, cfg.Environment)
+	if err != nil {
+		return AuthorizationInfo{}, err
+	}
+	// TODO(GCP-1365): remove with v1 discovery. A legacy fallback manifest has no
+	// global endpoint, so authorization uses the region's platform API endpoint.
+	if manifest.SchemaVersion == legacyV1ManifestVersion {
+		return resolver.authorizationFromRegion(ctx, cfg)
+	}
+	if manifest.Global.AuthorizationEndpoint == "" {
+		return AuthorizationInfo{}, fmt.Errorf("global authorization endpoint is not configured for env %q; check v2 discovery or set an explicit --api-endpoint", cfg.Environment)
+	}
+	return AuthorizationInfo{Endpoint: manifest.Global.AuthorizationEndpoint}, nil
+}
+
+// authorizationFromRegion derives the authorization endpoint from v1 regional
+// discovery, used only while v2 is being rolled out across environments.
+// TODO(GCP-1365): remove with v1 discovery.
+func (resolver *Resolver) authorizationFromRegion(ctx context.Context, cfg *config.Config) (AuthorizationInfo, error) {
+	if cfg.Region == "" {
+		return AuthorizationInfo{}, fmt.Errorf("v2 discovery is not available for env %q; set --region to use v1 regional discovery or set --api-endpoint", cfg.Environment)
+	}
+	info, err := resolver.Region(ctx, cfg)
+	if err != nil {
+		return AuthorizationInfo{}, err
+	}
+	if info.PlatformAPIEndpoint == "" {
+		return AuthorizationInfo{}, fmt.Errorf("region %q in env %q has no platform_api_endpoint in v1 discovery; check the manifest or set --api-endpoint", cfg.Region, cfg.Environment)
+	}
+	return AuthorizationInfo{Endpoint: info.PlatformAPIEndpoint}, nil
+}
+
+// FetchManifest loads the environment's manifest once and shares it across every
+// discovery consumer. Only a 404 for the current manifest selects the legacy
+// manifest; malformed documents, other HTTP errors, and network failures are
+// returned.
 func (resolver *Resolver) FetchManifest(ctx context.Context, environment string) (*Manifest, error) {
+	resolver.cacheMutex.Lock()
+	defer resolver.cacheMutex.Unlock()
+	if resolver.cachedManifest != nil && resolver.cachedEnv == environment {
+		return resolver.cachedManifest, nil
+	}
+
 	manifestURL, err := ManifestURL(environment)
 	if err != nil {
 		return nil, err
 	}
-	manifest, err := resolver.cachedManifest(ctx, manifestURL)
+	manifest, err := resolver.fetcher.Fetch(ctx, manifestURL, ParseManifest)
 	if err != nil {
-		var dnsErr *net.DNSError
-		if errors.As(err, &dnsErr) && dnsErr.IsNotFound {
-			parsedURL, _ := url.Parse(manifestURL) // ManifestURL always returns a valid URL.
-			return nil, &discoveryHostNotFoundError{
-				environment: environment,
-				host:        parsedURL.Hostname(),
-				reason:      dnsErr.Err,
-				cause:       err,
-			}
+		// TODO(GCP-1365): remove with v1 discovery. While the current schema is
+		// being published across environments, only a 404 falls back to the legacy
+		// manifest; every other error is returned.
+		var statusErr *HTTPStatusError
+		if !errors.As(err, &statusErr) || statusErr.StatusCode != http.StatusNotFound {
+			return nil, formatDiscoveryError(environment, manifestURL, err)
 		}
-		return nil, err
+		legacyV1URL, _ := manifestLegacyV1URL(environment) // environment already validated above.
+		manifest, err = resolver.fetcher.Fetch(ctx, legacyV1URL, ParseLegacyV1Manifest)
+		if err != nil {
+			return nil, formatDiscoveryError(environment, legacyV1URL, err)
+		}
 	}
+	resolver.cachedEnv = environment
+	resolver.cachedManifest = manifest
 	return manifest, nil
+}
+
+func formatDiscoveryError(environment, manifestURL string, err error) error {
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) && dnsErr.IsNotFound {
+		parsedURL, _ := url.Parse(manifestURL) // Manifest URLs are validated before fetching.
+		return &discoveryHostNotFoundError{
+			environment: environment,
+			host:        parsedURL.Hostname(),
+			reason:      dnsErr.Err,
+			cause:       err,
+		}
+	}
+	return err
 }
 
 // discoveryHostNotFoundError keeps the DNS cause available to callers while
@@ -264,24 +361,6 @@ func (err *discoveryHostNotFoundError) Error() string {
 
 func (err *discoveryHostNotFoundError) Unwrap() error { return err.cause }
 
-// cachedManifest returns the manifest for a URL, fetching it once and reusing
-// the result for subsequent lookups against the same URL.
-func (resolver *Resolver) cachedManifest(ctx context.Context, manifestURL string) (*Manifest, error) {
-	resolver.cacheMutex.Lock()
-	defer resolver.cacheMutex.Unlock()
-
-	if cached, ok := resolver.manifestsByURL[manifestURL]; ok {
-		return cached, nil
-	}
-
-	manifest, err := resolver.fetcher.Fetch(ctx, manifestURL)
-	if err != nil {
-		return nil, err
-	}
-	resolver.manifestsByURL[manifestURL] = manifest
-	return manifest, nil
-}
-
 // HTTPFetcher fetches a discovery manifest over HTTPS. The manifest is public
 // (unauthenticated), so no credentials are attached.
 type HTTPFetcher struct {
@@ -302,8 +381,30 @@ func NewHTTPFetcher(timeout time.Duration) *HTTPFetcher {
 	}}
 }
 
-// Fetch retrieves and parses the manifest at manifestURL.
-func (fetcher *HTTPFetcher) Fetch(ctx context.Context, manifestURL string) (*Manifest, error) {
+// Fetch retrieves a manifest and parses it with the supplied parser.
+func (fetcher *HTTPFetcher) Fetch(ctx context.Context, manifestURL string, parse func([]byte) (*Manifest, error)) (*Manifest, error) {
+	body, err := fetcher.fetchBody(ctx, manifestURL)
+	if err != nil {
+		return nil, err
+	}
+	manifest, err := parse(body)
+	if err != nil {
+		return nil, fmt.Errorf("parsing discovery manifest %s: %w", manifestURL, err)
+	}
+	return manifest, nil
+}
+
+// HTTPStatusError distinguishes a missing v2 artifact from other fetch errors.
+type HTTPStatusError struct {
+	URL        string
+	StatusCode int
+}
+
+func (err *HTTPStatusError) Error() string {
+	return fmt.Sprintf("fetching discovery manifest %s: HTTP %d", err.URL, err.StatusCode)
+}
+
+func (fetcher *HTTPFetcher) fetchBody(ctx context.Context, manifestURL string) ([]byte, error) {
 	if err := validateHTTPSURL(manifestURL); err != nil {
 		return nil, fmt.Errorf("invalid discovery manifest URL: %w", err)
 	}
@@ -319,7 +420,7 @@ func (fetcher *HTTPFetcher) Fetch(ctx context.Context, manifestURL string) (*Man
 	defer response.Body.Close()
 
 	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("fetching discovery manifest %s: HTTP %d", manifestURL, response.StatusCode)
+		return nil, &HTTPStatusError{URL: manifestURL, StatusCode: response.StatusCode}
 	}
 
 	body, err := io.ReadAll(io.LimitReader(response.Body, maxManifestBytes+1))
@@ -330,37 +431,84 @@ func (fetcher *HTTPFetcher) Fetch(ctx context.Context, manifestURL string) (*Man
 		return nil, fmt.Errorf("discovery manifest %s exceeds %d bytes", manifestURL, maxManifestBytes)
 	}
 
-	manifest, err := ParseManifest(body)
-	if err != nil {
-		return nil, fmt.Errorf("parsing discovery manifest %s: %w", manifestURL, err)
+	return body, nil
+}
+
+// ParseManifest decodes and validates a v2 discovery manifest.
+func ParseManifest(data []byte) (*Manifest, error) {
+	var wire struct {
+		Manifest
+		Version int `json:"schemaVersion"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return nil, err
+	}
+	if wire.Version != manifestVersion {
+		return nil, fmt.Errorf("unsupported discovery manifest schemaVersion %d; this CLI supports version %d, upgrade gcphcpctl or set --api-endpoint", wire.Version, manifestVersion)
+	}
+	manifest := wire.Manifest
+	manifest.SchemaVersion = manifestVersion
+	return validateManifest(&manifest)
+}
+
+// ParseLegacyV1Manifest decodes and validates a v1 discovery manifest.
+// TODO(GCP-1365): remove with v1 discovery.
+func ParseLegacyV1Manifest(data []byte) (*Manifest, error) {
+	var wire struct {
+		Manifest
+		Version string `json:"schema_version"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return nil, err
+	}
+	if wire.Version != "v1" {
+		return nil, fmt.Errorf("unsupported legacy discovery manifest schema_version %q; expected v1", wire.Version)
+	}
+	manifest := wire.Manifest
+	manifest.SchemaVersion = legacyV1ManifestVersion
+	return validateManifest(&manifest)
+}
+
+// Every advertised endpoint must be HTTPS under the trusted discovery domain.
+func validateManifest(manifest *Manifest) (*Manifest, error) {
+	if endpoint := manifest.Global.AuthorizationEndpoint; endpoint != "" {
+		if err := validateAuthorizationEndpoint(endpoint); err != nil {
+			return nil, fmt.Errorf("invalid global.authorization_endpoint: %w", err)
+		}
+	}
+	if err := validateRegions(manifest.Regions); err != nil {
+		return nil, err
 	}
 	return manifest, nil
 }
 
-// ParseManifest decodes and validates a manifest document. Every advertised
-// endpoint must be HTTPS under the trusted discovery domain, so a tampered or
-// misconfigured manifest cannot redirect the CLI to an arbitrary host.
-func ParseManifest(data []byte) (*Manifest, error) {
-	var manifest Manifest
-	if err := json.Unmarshal(data, &manifest); err != nil {
-		return nil, err
-	}
-	if manifest.SchemaVersion != manifestSchemaVersion {
-		return nil, fmt.Errorf("unsupported manifest schema_version %q (want %q)", manifest.SchemaVersion, manifestSchemaVersion)
-	}
-	for region, endpoints := range manifest.Regions {
+func validateRegions(regions map[string]RegionInfo) error {
+	for region, endpoints := range regions {
 		if endpoints.PlatformAPIEndpoint != "" {
 			if err := validateDiscoveredEndpoint(endpoints.PlatformAPIEndpoint); err != nil {
-				return nil, fmt.Errorf("region %q has invalid platform_api_endpoint: %w", region, err)
+				return fmt.Errorf("region %q has invalid platform_api_endpoint: %w", region, err)
 			}
 		}
 		if endpoints.OIDCIssuer != "" {
 			if err := validateDiscoveredEndpoint(endpoints.OIDCIssuer); err != nil {
-				return nil, fmt.Errorf("region %q has invalid oidc_issuer: %w", region, err)
+				return fmt.Errorf("region %q has invalid oidc_issuer: %w", region, err)
 			}
 		}
 	}
-	return &manifest, nil
+	return nil
+}
+
+// A global authorization endpoint is a base URL. Reject path and query values
+// before the REST client appends its API path and attaches an identity token.
+func validateAuthorizationEndpoint(endpoint string) error {
+	if err := validateDiscoveredEndpoint(endpoint); err != nil {
+		return err
+	}
+	parsed, _ := url.Parse(endpoint)
+	if (parsed.Path != "" && parsed.Path != "/") || parsed.RawQuery != "" || parsed.ForceQuery {
+		return fmt.Errorf("must not include a path or query")
+	}
+	return nil
 }
 
 // validateHTTPSURL requires a well-formed HTTPS URL with a host and no embedded
