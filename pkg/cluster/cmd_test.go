@@ -678,17 +678,15 @@ func TestDecorateCreateError(t *testing.T) {
 	certainClient := clusterTestClient(t, 403, leakedResponse)
 	_, certain := certainClient.Clusters().Get(context.Background(), certainClient.Namespace(), "missing")
 	for _, tc := range []struct {
-		name        string
-		err         error
-		setup, note bool
+		name string
+		err  error
 	}{
-		{"setup uncertain", uncertain, true, true},
-		{"setup certain", certain, true, false},
-		{"config uncertain", uncertain, false, false},
-		{"success", nil, true, false},
+		{"uncertain", uncertain},
+		{"certain", certain},
+		{"success", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := decorateCreateError(tc.err, tc.setup)
+			got := decorateCreateError(tc.err)
 			if tc.err == nil {
 				if got != nil {
 					t.Errorf("nil became %v", got)
@@ -697,12 +695,6 @@ func TestDecorateCreateError(t *testing.T) {
 			}
 			if !strings.HasPrefix(got.Error(), "creating cluster: ") {
 				t.Errorf("missing context: %v", got)
-			}
-			if strings.Contains(got.Error(), "inspect the cluster and provisioned IAM/network resources") != tc.note {
-				t.Errorf("note presence = %v: %v", tc.note, got)
-			}
-			if tc.err == uncertain && strings.Count(got.Error(), "; check the resource before retrying") != 1 {
-				t.Errorf("generic advisory missing or duplicated: %v", got)
 			}
 			if platformapi.IsUncertainOutcome(got) != platformapi.IsUncertainOutcome(tc.err) {
 				t.Errorf("predicate changed: %v", got)
