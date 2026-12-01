@@ -38,25 +38,6 @@ type WorkloadIdentityConfig struct {
 	Audience   string `json:"audience"`
 }
 
-// checkRequiredServices fails fast when a required service is disabled,
-// instead of surfacing a confusing 403 from a later API call. It enforces the
-// full documented project onboarding set (see gcpservices.RequiredServices);
-// in particular iamcredentials.googleapis.com is not called by this CLI, but
-// the hosted control plane uses it at runtime to exchange workload identity
-// tokens for service-account credentials in the project, and node pools
-// cannot create GCE instances when it is disabled.
-func checkRequiredServices(ctx context.Context, projectID string, logger logr.Logger) error {
-	client, err := gcpservices.NewClient(ctx, projectID)
-	if err != nil {
-		return fmt.Errorf("failed to create Service Usage client: %w", err)
-	}
-	if err := client.CheckRequired(ctx, gcpservices.RequiredServices); err != nil {
-		return fmt.Errorf("prerequisite check failed: %w", err)
-	}
-	logger.Info("Required Google Cloud services are enabled", "projectID", projectID)
-	return nil
-}
-
 // NewCreateCommand returns the "iam create" command. Unless the caller passes a
 // complete --oidc-issuer-url or an --oidc-jwks-file, the OIDC issuer is derived
 // from effective: discovered from --env/--region, or an explicit endpoint.
@@ -136,6 +117,10 @@ func (o *CreateOptions) ValidateInputs() error {
 }
 
 func (o *CreateOptions) Run(ctx context.Context, logger logr.Logger) error {
+	if err := gcpservices.CheckEnabled(ctx, o.ProjectID, logger); err != nil {
+		return err
+	}
+
 	results, err := o.CreateIAM(ctx, logger)
 	if err != nil {
 		return err
@@ -143,11 +128,11 @@ func (o *CreateOptions) Run(ctx context.Context, logger logr.Logger) error {
 	return o.writeOutput(results, logger)
 }
 
+// CreateIAM provisions the WIF pool, OIDC provider, and service accounts.
+// It does not itself verify that the required Google Cloud services are
+// enabled in the project; the iam create command checks this before calling,
+// and programmatic callers must do the same (see gcpservices.CheckEnabled).
 func (o *CreateOptions) CreateIAM(ctx context.Context, logger logr.Logger) (*CreateOutput, error) {
-	if err := checkRequiredServices(ctx, o.ProjectID, logger); err != nil {
-		return nil, err
-	}
-
 	iamManager, err := NewManager(ctx, o.ProjectID, o.InfraID, o.ClusterOIDCJWKSFile, logger)
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize GCP clients: %w", err)

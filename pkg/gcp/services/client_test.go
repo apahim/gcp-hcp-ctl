@@ -31,39 +31,65 @@ func newTestClient(t *testing.T, projectID string, handler http.HandlerFunc) *Cl
 	return client
 }
 
-// serviceStateHandler serves the Services.Get endpoint, returning the state
-// configured for each service name.
-func serviceStateHandler(t *testing.T, states map[string]string) http.HandlerFunc {
+// serviceStateHandler serves the Services.BatchGet endpoint, returning the
+// state configured for each requested service name. Services in omit are
+// left out of the response entirely.
+func serviceStateHandler(t *testing.T, states map[string]string, omit ...string) http.HandlerFunc {
 	t.Helper()
+	omitted := make(map[string]bool, len(omit))
+	for _, name := range omit {
+		omitted[name] = true
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			t.Errorf("unexpected method %s", r.Method)
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		name := strings.TrimPrefix(r.URL.Path, "/v1/projects/test-project/services/")
-		state, ok := states[name]
-		if !ok {
-			t.Errorf("unexpected service requested: %s", name)
+		if !strings.HasSuffix(r.URL.Path, "/services:batchGet") {
+			t.Errorf("unexpected path %s", r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
+		type serviceState struct {
+			Name  string `json:"name"`
+			State string `json:"state"`
+		}
+		var services []serviceState
+		for _, name := range r.URL.Query()["names"] {
+			short := strings.TrimPrefix(name, "projects/test-project/services/")
+			if omitted[short] {
+				continue
+			}
+			state, ok := states[short]
+			if !ok {
+				t.Errorf("unexpected service requested: %s", short)
+				continue
+			}
+			// The real API returns resource names keyed by the project number,
+			// not the project ID used in the request.
+			services = append(services, serviceState{Name: "projects/12345/services/" + short, State: state})
+		}
 		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(map[string]string{"state": state}); err != nil {
+		if err := json.NewEncoder(w).Encode(map[string][]serviceState{"services": services}); err != nil {
 			t.Errorf("encoding response: %v", err)
 		}
 	}
 }
 
-func TestCheckRequiredAllEnabled(t *testing.T) {
+// allEnabledStates returns every required service marked ENABLED.
+func allEnabledStates() map[string]string {
 	states := map[string]string{}
 	for _, name := range RequiredServices {
 		states[name] = "ENABLED"
 	}
-	client := newTestClient(t, "test-project", serviceStateHandler(t, states))
+	return states
+}
 
-	err := client.CheckRequired(context.Background(), RequiredServices)
-	if err != nil {
+func TestCheckRequiredEnabledAllEnabled(t *testing.T) {
+	client := newTestClient(t, "test-project", serviceStateHandler(t, allEnabledStates()))
+
+	if err := client.CheckRequiredEnabled(context.Background()); err != nil {
 		t.Fatalf("expected no error, got: %v", err)
 	}
 }
@@ -90,13 +116,12 @@ func TestRequiredServicesPinned(t *testing.T) {
 	}
 }
 
-func TestCheckRequiredDisabledService(t *testing.T) {
-	client := newTestClient(t, "test-project", serviceStateHandler(t, map[string]string{
-		"iam.googleapis.com":            "ENABLED",
-		"iamcredentials.googleapis.com": "DISABLED",
-	}))
+func TestCheckRequiredEnabledDisabledService(t *testing.T) {
+	states := allEnabledStates()
+	states["iamcredentials.googleapis.com"] = "DISABLED"
+	client := newTestClient(t, "test-project", serviceStateHandler(t, states))
 
-	err := client.CheckRequired(context.Background(), []string{"iam.googleapis.com", "iamcredentials.googleapis.com"})
+	err := client.CheckRequiredEnabled(context.Background())
 	if err == nil {
 		t.Fatal("expected an error for a disabled service")
 	}
@@ -108,12 +133,50 @@ func TestCheckRequiredDisabledService(t *testing.T) {
 			t.Errorf("error %q does not contain %q", err.Error(), want)
 		}
 	}
-	if strings.Contains(err.Error(), "iam.googleapis.com,") {
-		t.Errorf("error should not list the enabled service: %q", err.Error())
+	for _, name := range RequiredServices {
+		if name == "iamcredentials.googleapis.com" {
+			continue
+		}
+		if strings.Contains(err.Error(), name+",") {
+			t.Errorf("error should not list the enabled service %q: %q", name, err.Error())
+		}
 	}
 }
 
-func TestCheckRequiredAPIError(t *testing.T) {
+// TestCheckRequiredEnabledAggregates verifies that every disabled service is
+// reported in one failure, not one at a time.
+func TestCheckRequiredEnabledAggregates(t *testing.T) {
+	states := allEnabledStates()
+	states["dns.googleapis.com"] = "DISABLED"
+	states["compute.googleapis.com"] = "DISABLED"
+	client := newTestClient(t, "test-project", serviceStateHandler(t, states))
+
+	err := client.CheckRequiredEnabled(context.Background())
+	if err == nil {
+		t.Fatal("expected an error for disabled services")
+	}
+	for _, want := range []string{"compute.googleapis.com", "dns.googleapis.com"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not contain %q", err.Error(), want)
+		}
+	}
+}
+
+// TestCheckRequiredEnabledMissingFromResponse treats a service absent from
+// the BatchGet response as not enabled.
+func TestCheckRequiredEnabledMissingFromResponse(t *testing.T) {
+	client := newTestClient(t, "test-project", serviceStateHandler(t, allEnabledStates(), "dns.googleapis.com"))
+
+	err := client.CheckRequiredEnabled(context.Background())
+	if err == nil {
+		t.Fatal("expected an error for a service missing from the response")
+	}
+	if !strings.Contains(err.Error(), "dns.googleapis.com") {
+		t.Errorf("error %q does not contain dns.googleapis.com", err.Error())
+	}
+}
+
+func TestCheckRequiredEnabledAPIError(t *testing.T) {
 	client := newTestClient(t, "test-project", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 		if err := json.NewEncoder(w).Encode(&googleapi.Error{Code: 403, Message: "SERVICE_DISABLED"}); err != nil {
@@ -121,7 +184,7 @@ func TestCheckRequiredAPIError(t *testing.T) {
 		}
 	})
 
-	err := client.CheckRequired(context.Background(), []string{"iam.googleapis.com"})
+	err := client.CheckRequiredEnabled(context.Background())
 	if err == nil {
 		t.Fatal("expected an error when the Service Usage API call fails")
 	}

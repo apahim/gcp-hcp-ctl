@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/go-logr/logr"
 	"google.golang.org/api/googleapi"
 	"google.golang.org/api/option"
 	"google.golang.org/api/serviceusage/v1"
@@ -47,6 +48,22 @@ var RequiredServices = []string{
 	"networkmanagement.googleapis.com",
 }
 
+// CheckEnabled verifies that every service in RequiredServices is enabled
+// in project, using Application Default Credentials. It is the single
+// preflight entry point for the CLI's infrastructure commands; each command
+// invokes it once, before any resources are created.
+func CheckEnabled(ctx context.Context, projectID string, logger logr.Logger) error {
+	client, err := NewClient(ctx, projectID)
+	if err != nil {
+		return fmt.Errorf("failed to create Service Usage client: %w", err)
+	}
+	if err := client.CheckRequiredEnabled(ctx); err != nil {
+		return err
+	}
+	logger.Info("Required Google Cloud services are enabled", "projectID", projectID)
+	return nil
+}
+
 // Client wraps the GCP Service Usage API.
 type Client struct {
 	projectID string
@@ -67,18 +84,29 @@ func NewClient(ctx context.Context, projectID string, opts ...option.ClientOptio
 	return &Client{projectID: projectID, service: service}, nil
 }
 
-// CheckRequired verifies that every service in required is enabled in the
-// project. It returns an error listing the services that are not enabled,
-// together with the gcloud command that enables them.
-func (c *Client) CheckRequired(ctx context.Context, required []string) error {
+// CheckRequiredEnabled verifies that every service in RequiredServices is
+// enabled in the project, with a single batched Service Usage request. It
+// returns an error listing every service that is not enabled, together with
+// the gcloud command that enables them.
+func (c *Client) CheckRequiredEnabled(ctx context.Context) error {
+	parent := "projects/" + c.projectID
+	names := make([]string, 0, len(RequiredServices))
+	for _, name := range RequiredServices {
+		names = append(names, fmt.Sprintf("%s/services/%s", parent, name))
+	}
+	resp, err := c.service.Services.BatchGet(parent).Names(names...).Context(ctx).Do()
+	if err != nil {
+		return wrapAuthError("checking service enablement", err)
+	}
+	// BatchGet returns full resource names that may use the project number
+	// rather than the project ID, so key states by the service name suffix.
+	stateByName := make(map[string]string, len(resp.Services))
+	for _, svc := range resp.Services {
+		stateByName[serviceName(svc.Name)] = svc.State
+	}
 	var disabled []string
-	for _, name := range required {
-		resource := fmt.Sprintf("projects/%s/services/%s", c.projectID, name)
-		svc, err := c.service.Services.Get(resource).Context(ctx).Do()
-		if err != nil {
-			return wrapAuthError(fmt.Sprintf("checking state of service %s", name), err)
-		}
-		if svc.State != stateEnabled {
+	for _, name := range RequiredServices {
+		if stateByName[name] != stateEnabled {
 			disabled = append(disabled, name)
 		}
 	}
@@ -88,6 +116,15 @@ func (c *Client) CheckRequired(ctx context.Context, required []string) error {
 			c.projectID, strings.Join(disabled, ", "), strings.Join(disabled, " "), c.projectID)
 	}
 	return nil
+}
+
+// serviceName extracts the service name from a full Service Usage resource
+// name ("projects/<project>/services/<name>").
+func serviceName(resource string) string {
+	if i := strings.LastIndex(resource, "/services/"); i >= 0 {
+		return resource[i+len("/services/"):]
+	}
+	return resource
 }
 
 func wrapAuthError(action string, err error) error {

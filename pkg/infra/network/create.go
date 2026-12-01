@@ -154,23 +154,11 @@ func (o *CreateOptions) applyDefaults() {
 	}
 }
 
-// checkRequiredServices fails fast when a required service is disabled,
-// instead of surfacing a confusing 403 from a later API call. It enforces the
-// full documented project onboarding set (see gcpservices.RequiredServices),
-// so every infra entry point checks the same project-level contract.
-func checkRequiredServices(ctx context.Context, projectID string, logger logr.Logger) error {
-	client, err := gcpservices.NewClient(ctx, projectID)
-	if err != nil {
-		return fmt.Errorf("failed to create Service Usage client: %w", err)
-	}
-	if err := client.CheckRequired(ctx, gcpservices.RequiredServices); err != nil {
-		return fmt.Errorf("prerequisite check failed: %w", err)
-	}
-	logger.Info("Required Google Cloud services are enabled", "projectID", projectID)
-	return nil
-}
-
 func (o *CreateOptions) Run(ctx context.Context, logger logr.Logger) error {
+	if err := gcpservices.CheckEnabled(ctx, o.ProjectID, logger); err != nil {
+		return err
+	}
+
 	result, err := o.CreateNetwork(ctx, logger)
 	if err != nil {
 		return err
@@ -184,15 +172,15 @@ func (o *CreateOptions) Run(ctx context.Context, logger logr.Logger) error {
 	return nil
 }
 
+// CreateNetwork provisions the VPC network, subnet, and firewall rule. It
+// does not itself verify that the required Google Cloud services are enabled
+// in the project; the network create command checks this before calling, and
+// programmatic callers must do the same (see gcpservices.CheckEnabled).
 func (o *CreateOptions) CreateNetwork(ctx context.Context, logger logr.Logger) (*CreateOutput, error) {
 	logger.Info("Creating GCP network infrastructure",
 		"projectID", o.ProjectID, "region", o.Region, "infraID", o.InfraID)
 
 	o.applyDefaults()
-
-	if err := checkRequiredServices(ctx, o.ProjectID, logger); err != nil {
-		return nil, err
-	}
 
 	mgr, err := NewManager(ctx, o.ProjectID, o.InfraID, o.Region, logger)
 	if err != nil {
