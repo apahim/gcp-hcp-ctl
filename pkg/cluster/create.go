@@ -319,8 +319,8 @@ func buildPayloadFromConfigs(iamConfigFile, networkConfigFile string, opts build
 }
 
 // networkCreateOptions builds the network setup options for --setup-infra.
-// The cluster version is not forwarded: the control-plane-operator always owns
-// the worker firewall rule for supported (OpenShift 5.0+) payloads.
+// The cluster version is not forwarded: the control-plane-operator owns the
+// worker firewall rule for supported (OpenShift 5.0.0 GA+) payloads.
 func networkCreateOptions(opts buildPayloadOptions) *network.CreateOptions {
 	return &network.CreateOptions{
 		ProjectID: opts.projectID,

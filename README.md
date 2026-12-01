@@ -376,9 +376,10 @@ errors gracefully.
 #### Worker firewall rule ownership
 
 The control-plane-operator (CPO) owns and creates the worker firewall rule
-`<infra-id>-internal-cluster`. This CLI supports OpenShift 5.0 and later, where
-CPO's firewall code is always present, so the CLI neither creates nor deletes
-the rule. `network destroy` does not remove firewall rules; delete any remaining
+`<infra-id>-internal-cluster` for supported payloads. Private Preview supports
+OpenShift 5.0.0 GA and later only; pre-GA candidates such as `5.0.0-ec.*` are
+not supported and may lack the CPO firewall backport. This CLI never creates the
+rule, and `network destroy` does not delete it; delete any remaining
 `<infra-id>-internal-cluster` or legacy `<infra-id>-allow-kubelet` rule
 manually before destroying the VPC.
 
@@ -388,8 +389,6 @@ manually before destroying the VPC.
   create` grants it, but **existing** clusters created before this role was
   added must re-run `gcphcpctl iam create <infra-id>`; otherwise the
   `GCPFirewallRulesReady` condition reports a permission failure indefinitely.
-  This includes existing 5.0 clusters once they upgrade to a payload that
-  carries the backport.
 * Delete the HostedCluster before `network destroy` so CPO tears down its rule,
   then delete any remaining `<infra-id>-internal-cluster` or legacy
   `<infra-id>-allow-kubelet` rule manually. This CLI does not delete firewall

@@ -16,7 +16,7 @@ const DefaultSubnetCIDR = "10.0.0.0/24"
 
 // CreateOptions configures network creation. The worker firewall rule is not
 // part of this command: the control-plane-operator owns and creates it for
-// every supported (OpenShift 5.0+) payload.
+// supported (OpenShift 5.0.0 GA+) payloads.
 type CreateOptions struct {
 	ProjectID  string
 	Region     string
