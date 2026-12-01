@@ -5,6 +5,8 @@ import (
 	"fmt"
 
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/auth"
+	"github.com/openshift-online/gcp-hcp-ctl/pkg/config"
+	"github.com/openshift-online/gcp-hcp-ctl/pkg/discovery"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/platformapi"
 	"github.com/spf13/cobra"
 )
@@ -13,8 +15,17 @@ type contextKey string
 
 const clientKey contextKey = "platform-api-client"
 
+type regionResolver interface {
+	Region(context.Context, *config.Config) (discovery.RegionInfo, error)
+}
+
 // NewVersionCmd returns the "versions" command group.
-func NewVersionCmd() *cobra.Command {
+func NewVersionCmd() *cobra.Command { return newCommand(discovery.NewResolver()) }
+
+// newCommand builds the versions group with an injectable endpoint resolver.
+// When no explicit API endpoint is configured, the endpoint is resolved from
+// the selected environment and region, like the cluster and nodepool commands.
+func newCommand(resolver regionResolver) *cobra.Command {
 	var versionsCmd *cobra.Command
 	versionsCmd = &cobra.Command{
 		Use:   "versions",
@@ -29,14 +40,34 @@ func NewVersionCmd() *cobra.Command {
 
 			apiEndpoint, err := cmd.Flags().GetString("api-endpoint")
 			if err != nil {
-				return fmt.Errorf("reading --api-endpoint: %w", err)
-			}
-			if apiEndpoint == "" {
-				return fmt.Errorf("--api-endpoint is required (or set GCPHCPCTL_API_ENDPOINT or api_endpoint in config)")
+				return fmt.Errorf("reading platform API endpoint: %w", err)
 			}
 			project, err := cmd.Flags().GetString("project")
 			if err != nil {
-				return fmt.Errorf("reading --project: %w", err)
+				return fmt.Errorf("reading project: %w", err)
+			}
+			environment, err := cmd.Flags().GetString("environment")
+			if err != nil {
+				return fmt.Errorf("reading environment: %w", err)
+			}
+			region, err := cmd.Flags().GetString("region")
+			if err != nil {
+				return fmt.Errorf("reading region: %w", err)
+			}
+
+			if apiEndpoint == "" {
+				info, err := resolver.Region(cmd.Context(), &config.Config{Environment: environment, Region: region})
+				if err != nil {
+					return err
+				}
+				apiEndpoint = info.PlatformAPIEndpoint
+			}
+			if apiEndpoint == "" {
+				return discovery.EndpointRequiredError(discovery.KindAPI, environment)
+			}
+			// Tests inject a client to exercise resolution without credentials.
+			if cmd.Context().Value(clientKey) != nil {
+				return nil
 			}
 			client, err := newClient(apiEndpoint, project)
 			if err != nil {

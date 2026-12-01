@@ -7,8 +7,9 @@
 //
 // {env} is a short label: a known environment name maps to its abbreviation
 // (integration -> int), while any other value — a shared dev sector, an
-// ephemeral CI run — is used verbatim. That lets one --env value target any
-// discovery manifest under gcp-hcp.devshift.net without a separate URL override.
+// ephemeral CI run — is used verbatim. That lets one environment value target
+// any discovery manifest under gcp-hcp.devshift.net without a separate URL
+// override.
 //
 // The manifest is advisory, not authoritative: it tells a client which endpoints
 // to try, but the platform API server still enforces access. Callers that
@@ -53,8 +54,8 @@ const defaultFetchTimeout = 10 * time.Second
 const maxManifestBytes = 1 << 20
 
 // discoveryDomain is the trusted parent domain for both the manifest URL and
-// every endpoint the manifest advertises. It is fixed so that neither an --env
-// value nor a manifest entry can redirect the CLI off this domain.
+// every endpoint the manifest advertises. It is fixed so that neither an
+// environment value nor a manifest entry can redirect the CLI off this domain.
 const discoveryDomain = "gcp-hcp.devshift.net"
 
 // Kind selects which endpoint of a region entry to resolve.
@@ -120,14 +121,15 @@ var knownEnvLabels = map[string]string{
 }
 
 // envLabelPattern matches one or more dot-separated DNS labels (lowercase
-// alphanumeric and hyphens). It bounds a pass-through --env value so it can only
-// extend the discovery hostname — never alter the scheme, the domain suffix, or
-// the path.
+// alphanumeric and hyphens). It bounds a pass-through environment value so it
+// can only extend the discovery hostname — never alter the scheme, the domain
+// suffix, or the path.
 var envLabelPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$`)
 
-// envLabel resolves an --env value to its discovery subdomain label. A known
-// environment name maps to its short form; any other value is used verbatim, so
-// a shared dev sector or an ephemeral CI run is reachable with a single --env:
+// envLabel resolves an environment value to its discovery subdomain label. A
+// known environment name maps to its short form; any other value is used
+// verbatim, so a shared dev sector or an ephemeral CI run is reachable with a
+// single environment value:
 //
 //	integration          -> discovery.int.gcp-hcp.devshift.net
 //	<infra-id>.dev       -> discovery.<infra-id>.dev.gcp-hcp.devshift.net
@@ -140,7 +142,7 @@ func envLabel(environment string) string {
 	return normalized
 }
 
-// manifestBaseURL validates an --env value and returns its trusted HTTPS origin.
+// manifestBaseURL validates an environment value and returns its trusted HTTPS origin.
 func manifestBaseURL(environment string) (string, error) {
 	label := envLabel(environment)
 	if label == "" {
@@ -152,7 +154,7 @@ func manifestBaseURL(environment string) (string, error) {
 	return fmt.Sprintf("https://discovery.%s.%s", label, discoveryDomain), nil
 }
 
-// ManifestURL builds the discovery manifest URL for an --env value.
+// ManifestURL builds the discovery manifest URL for an environment value.
 func ManifestURL(environment string) (string, error) {
 	baseURL, err := manifestBaseURL(environment)
 	if err != nil {
@@ -171,23 +173,21 @@ func manifestLegacyV1URL(environment string) (string, error) {
 	return baseURL + "/v1/regions.json", nil
 }
 
-// EndpointRequiredError explains how to supply the endpoint a command needs.
-// With an environment selected, the caller needs a region to discover a missing
-// endpoint, or it can supply that endpoint explicitly. With no environment,
-// discovery cannot run, so the message offers both paths.
+// EndpointRequiredError explains how a command can obtain a missing endpoint.
+// When no environment is selected, discovery cannot run at all, so the message
+// names the environment input instead of asking for a region the caller may
+// already have supplied. Otherwise it names the region inputs. Endpoint
+// overrides stay hidden from help and are not something an end user can supply
+// without already knowing a host.
 func EndpointRequiredError(kind Kind, environment string) error {
-	endpointFlag := "--api-endpoint"
+	missing := "platform API endpoint"
 	if kind == KindOIDC {
-		endpointFlag = "--oidc-endpoint"
+		missing = "OIDC issuer"
 	}
-	if environment != "" {
-		return fmt.Errorf("--region is required for endpoint discovery with --env %q (set --region, GCPHCPCTL_REGION, or region in config; or use %s to bypass discovery)", environment, endpointFlag)
+	if environment == "" {
+		return fmt.Errorf("no %s available: set GCPHCPCTL_ENVIRONMENT (or environment in config) so endpoint discovery can run, or contact support if it persists", missing)
 	}
-	endpointHint := "GCPHCPCTL_API_ENDPOINT or api_endpoint in config"
-	if kind == KindOIDC {
-		endpointHint = "GCPHCPCTL_OIDC_ENDPOINT or oidc_endpoint in config"
-	}
-	return fmt.Errorf("no endpoint available: set --env and --region for discovery (or GCPHCPCTL_ENVIRONMENT / GCPHCPCTL_REGION or config), or set an explicit endpoint via %s, %s", endpointFlag, endpointHint)
+	return fmt.Errorf("no %s available: set --region (or GCPHCPCTL_REGION or region in config) for endpoint discovery, or contact support if it persists", missing)
 }
 
 // Resolver resolves endpoints via endpoint discovery. A resolver serves a single
@@ -234,8 +234,8 @@ func (resolver *Resolver) Region(ctx context.Context, cfg *config.Config) (Regio
 	if !found {
 		// Point the user at the single actionable next step — the command that
 		// lists valid regions — rather than inlining the region list.
-		return RegionInfo{}, fmt.Errorf("region %q is not available in env %q; run 'gcphcpctl regions list --env %s' to see available regions",
-			cfg.Region, cfg.Environment, cfg.Environment)
+		return RegionInfo{}, fmt.Errorf("region %q is not available for the selected environment; run 'GCPHCPCTL_ENVIRONMENT=%s gcphcpctl regions list' to see available regions",
+			cfg.Region, strings.ToLower(strings.TrimSpace(cfg.Environment)))
 	}
 	if info.PlatformAPIEndpoint == "" {
 		info.PlatformAPIEndpoint = entry.PlatformAPIEndpoint
@@ -259,7 +259,7 @@ func (resolver *Resolver) Authorization(ctx context.Context, cfg *config.Config)
 		return AuthorizationInfo{Endpoint: cfg.APIEndpoint}, nil
 	}
 	if cfg.Environment == "" {
-		return AuthorizationInfo{}, fmt.Errorf("global authorization endpoint discovery requires --env or an explicit --api-endpoint")
+		return AuthorizationInfo{}, fmt.Errorf("global authorization endpoint discovery requires an environment (GCPHCPCTL_ENVIRONMENT or config)")
 	}
 	manifest, err := resolver.FetchManifest(ctx, cfg.Environment)
 	if err != nil {
@@ -271,7 +271,7 @@ func (resolver *Resolver) Authorization(ctx context.Context, cfg *config.Config)
 		return resolver.authorizationFromRegion(ctx, cfg)
 	}
 	if manifest.Global.AuthorizationEndpoint == "" {
-		return AuthorizationInfo{}, fmt.Errorf("global authorization endpoint is not configured for env %q; check v2 discovery or set an explicit --api-endpoint", cfg.Environment)
+		return AuthorizationInfo{}, fmt.Errorf("global authorization endpoint is not configured for the selected environment; check discovery configuration or contact support")
 	}
 	return AuthorizationInfo{Endpoint: manifest.Global.AuthorizationEndpoint}, nil
 }
@@ -281,14 +281,14 @@ func (resolver *Resolver) Authorization(ctx context.Context, cfg *config.Config)
 // TODO(GCP-1365): remove with v1 discovery.
 func (resolver *Resolver) authorizationFromRegion(ctx context.Context, cfg *config.Config) (AuthorizationInfo, error) {
 	if cfg.Region == "" {
-		return AuthorizationInfo{}, fmt.Errorf("v2 discovery is not available for env %q; set --region to use v1 regional discovery or set --api-endpoint", cfg.Environment)
+		return AuthorizationInfo{}, fmt.Errorf("v2 discovery is not available for the selected environment; set --region to use regional discovery")
 	}
 	info, err := resolver.Region(ctx, cfg)
 	if err != nil {
 		return AuthorizationInfo{}, err
 	}
 	if info.PlatformAPIEndpoint == "" {
-		return AuthorizationInfo{}, fmt.Errorf("region %q in env %q has no platform_api_endpoint in v1 discovery; check the manifest or set --api-endpoint", cfg.Region, cfg.Environment)
+		return AuthorizationInfo{}, fmt.Errorf("region %q has no platform API endpoint in discovery; check the discovery manifest", cfg.Region)
 	}
 	return AuthorizationInfo{Endpoint: info.PlatformAPIEndpoint}, nil
 }
@@ -352,9 +352,9 @@ type discoveryHostNotFoundError struct {
 }
 
 func (err *discoveryHostNotFoundError) Error() string {
-	message := fmt.Sprintf("Could not load endpoint discovery for environment %q.\n  Host: %s\n  Cause: DNS lookup returned %q.\n\nCheck the environment name and whether its discovery DNS record is available.", err.environment, err.host, err.reason)
+	message := fmt.Sprintf("Could not load endpoint discovery for environment %q.\n  Host: %s\n  Cause: DNS lookup returned %q.\n\nCheck network connectivity and whether the discovery service is available.", err.environment, err.host, err.reason)
 	if envLabel(err.environment) == "dev" {
-		message += "\nFor shared dev environments, use --env <infra-id>.dev."
+		message += "\nFor a shared dev environment, select it with GCPHCPCTL_ENVIRONMENT=<infra-id>.dev or the environment config key."
 	}
 	return message
 }
@@ -444,7 +444,7 @@ func ParseManifest(data []byte) (*Manifest, error) {
 		return nil, err
 	}
 	if wire.Version != manifestVersion {
-		return nil, fmt.Errorf("unsupported discovery manifest schemaVersion %d; this CLI supports version %d, upgrade gcphcpctl or set --api-endpoint", wire.Version, manifestVersion)
+		return nil, fmt.Errorf("unsupported discovery manifest schemaVersion %d; this CLI supports version %d, upgrade gcphcpctl", wire.Version, manifestVersion)
 	}
 	manifest := wire.Manifest
 	manifest.SchemaVersion = manifestVersion

@@ -51,12 +51,19 @@ Configuration priority: CLI flags > environment variables > config file (~/.gcph
 	flags := root.PersistentFlags()
 	flags.StringVar(&cfg.Project, "project", "", "GCP project ID (env: GCPHCPCTL_PROJECT)")
 	flags.StringVar(&cfg.Region, "region", "", "GCP region (env: GCPHCPCTL_REGION)")
-	flags.StringVar(&cfg.Environment, "environment", "", "Environment for endpoint discovery: integration, stage, production (or a discovery subdomain for dev/CI); alias: --env (env: GCPHCPCTL_ENVIRONMENT)")
+	flags.StringVar(&cfg.Environment, "environment", "", "Environment for endpoint discovery; hidden from help (env: GCPHCPCTL_ENVIRONMENT)")
 	flags.StringVarP(&cfg.Output, "output", "o", "text", "Output format: text, json, yaml")
 	flags.IntVarP(&cfg.Verbosity, "v", "v", 0, "HTTP tracing to stderr (0-5: no HTTP tracing; 6: metadata; 7: request headers; 8: bodies and response headers; 9: curl/timing; 10: untruncated supported bodies; env: GCPHCPCTL_VERBOSITY)")
 	flags.StringVar(&configPath, "config", "", "Config file path (default: ~/.gcphcpctl/config.yaml)")
 	flags.StringVar(&cfg.APIEndpoint, "api-endpoint", "", "Explicit platform API endpoint; overrides discovery (env: GCPHCPCTL_API_ENDPOINT)")
 	flags.StringVar(&cfg.OIDCEndpoint, "oidc-endpoint", "", "Explicit OIDC issuer base URL; overrides discovery (env: GCPHCPCTL_OIDC_ENDPOINT)")
+
+	// Keep environment and endpoint overrides available for internal and CI use
+	// without advertising them: pflag omits hidden flags from help, and Cobra
+	// renders both local and inherited flag blocks from the same usage text.
+	_ = flags.MarkHidden("environment")
+	_ = flags.MarkHidden("api-endpoint")
+	_ = flags.MarkHidden("oidc-endpoint")
 
 	// Accept --env as an alias for --environment on the root and all subcommands.
 	root.SetGlobalNormalizationFunc(func(_ *pflag.FlagSet, name string) pflag.NormalizedName {

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/openshift-online/gcp-hcp-ctl/pkg/config"
+	"github.com/openshift-online/gcp-hcp-ctl/pkg/discovery"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/platformapi"
 	gcpv1 "github.com/openshift-online/gecko/platform-api/api/public/v1"
 	"github.com/spf13/cobra"
@@ -330,4 +332,97 @@ func TestVersionListCommandAPIError(t *testing.T) {
 			}
 		})
 	}
+}
+
+type fakeRegionResolver struct {
+	info  discovery.RegionInfo
+	err   error
+	calls int
+	cfg   *config.Config
+}
+
+func (f *fakeRegionResolver) Region(_ context.Context, cfg *config.Config) (discovery.RegionInfo, error) {
+	f.calls++
+	f.cfg = cfg
+	return f.info, f.err
+}
+
+// newVersionResolutionRoot builds a minimal root with the persistent flags the
+// versions pre-run reads. The optional client is injected by the root pre-run,
+// mirroring the real parent hook, so resolution is exercised without credentials.
+func newVersionResolutionRoot(resolver regionResolver, client *platformapi.Client) *cobra.Command {
+	root := &cobra.Command{Use: "gcphcpctl", SilenceUsage: true, SilenceErrors: true}
+	root.PersistentFlags().String("api-endpoint", "", "")
+	root.PersistentFlags().String("project", "", "")
+	root.PersistentFlags().String("environment", "", "")
+	root.PersistentFlags().String("region", "", "")
+	root.SetOut(io.Discard)
+	root.SetErr(io.Discard)
+	root.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
+		if client != nil {
+			cmd.SetContext(context.WithValue(cmd.Context(), clientKey, client))
+		}
+		return nil
+	}
+	group := newCommand(resolver)
+	group.AddCommand(&cobra.Command{Use: "probe", Run: func(*cobra.Command, []string) {}})
+	root.AddCommand(group)
+	return root
+}
+
+func TestVersionEndpointResolution(t *testing.T) {
+	testClient, err := platformapi.NewClientForTest("http://127.0.0.1:1", "my-project")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("discovers the endpoint when none is explicit", func(t *testing.T) {
+		resolver := &fakeRegionResolver{info: discovery.RegionInfo{PlatformAPIEndpoint: "https://discovered.example.com"}}
+		root := newVersionResolutionRoot(resolver, testClient)
+		root.SetArgs([]string{"versions", "probe", "--environment", "integration", "--region", "us-central1"})
+		if err := root.Execute(); err != nil {
+			t.Fatal(err)
+		}
+		if resolver.calls != 1 {
+			t.Fatalf("resolver calls = %d, want 1", resolver.calls)
+		}
+		if resolver.cfg == nil || resolver.cfg.Environment != "integration" || resolver.cfg.Region != "us-central1" {
+			t.Fatalf("resolver config = %+v", resolver.cfg)
+		}
+	})
+
+	t.Run("explicit endpoint skips discovery", func(t *testing.T) {
+		resolver := &fakeRegionResolver{err: errors.New("must not resolve")}
+		root := newVersionResolutionRoot(resolver, testClient)
+		root.SetArgs([]string{"versions", "probe", "--api-endpoint", "https://explicit.example.com", "--region", "us-central1"})
+		if err := root.Execute(); err != nil {
+			t.Fatal(err)
+		}
+		if resolver.calls != 0 {
+			t.Fatalf("resolver calls = %d, want 0", resolver.calls)
+		}
+	})
+
+	t.Run("discovery failure is returned", func(t *testing.T) {
+		resolver := &fakeRegionResolver{err: errors.New("discovery unavailable")}
+		root := newVersionResolutionRoot(resolver, nil)
+		root.SetArgs([]string{"versions", "probe", "--region", "us-central1"})
+		err := root.Execute()
+		if err == nil || !strings.Contains(err.Error(), "discovery unavailable") {
+			t.Fatalf("error = %v", err)
+		}
+	})
+
+	t.Run("missing endpoint is actionable without naming hidden flags", func(t *testing.T) {
+		resolver := &fakeRegionResolver{}
+		root := newVersionResolutionRoot(resolver, nil)
+		root.SetArgs([]string{"versions", "probe", "--region", "us-central1"})
+		err := root.Execute()
+		if err == nil || !strings.Contains(err.Error(), "no platform API endpoint available") {
+			t.Fatalf("error = %v", err)
+		}
+		if strings.Contains(err.Error(), "--api-endpoint") {
+			t.Fatalf("error names hidden flag: %v", err)
+		}
+	})
 }

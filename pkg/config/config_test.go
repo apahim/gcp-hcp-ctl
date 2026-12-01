@@ -266,6 +266,36 @@ func TestResolvePrecedence(t *testing.T) {
 	}
 }
 
+// TestResolveDefaultEnvironment pins the fallback: environment selection stays
+// functional through flags, environment variables, and the config file, but an
+// unset environment resolves to the production default.
+func TestResolveDefaultEnvironment(t *testing.T) {
+	if got := Resolve(Config{}, Config{}, Config{}, false, false).Environment; got != DefaultEnvironment {
+		t.Errorf("environment = %q, want default %q", got, DefaultEnvironment)
+	}
+	tests := []struct {
+		name string
+		flag Config
+		env  Config
+		file Config
+		want string
+	}{
+		{name: "flag wins", flag: Config{Environment: "flag-env"}, env: Config{Environment: "env-env"}, file: Config{Environment: "file-env"}, want: "flag-env"},
+		{name: "environment variable beats file", env: Config{Environment: "env-env"}, file: Config{Environment: "file-env"}, want: "env-env"},
+		{name: "config file beats default", file: Config{Environment: "file-env"}, want: "file-env"},
+		{name: "explicit API endpoint suppresses the default", flag: Config{APIEndpoint: "https://api.example.com"}, want: ""},
+		{name: "explicit environment still wins with an API endpoint", flag: Config{APIEndpoint: "https://api.example.com", Environment: "integration"}, want: "integration"},
+		{name: "environment variable still wins with an API endpoint", env: Config{APIEndpoint: "https://api.example.com", Environment: "stage"}, want: "stage"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Resolve(tc.flag, tc.env, tc.file, false, false).Environment; got != tc.want {
+				t.Errorf("environment = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestResolveOutput(t *testing.T) {
 	file := Config{Output: "json"}
 	if got := Resolve(Config{Output: "yaml"}, Config{}, file, false, false).Output; got != "json" {
