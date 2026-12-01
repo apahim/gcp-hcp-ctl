@@ -66,8 +66,8 @@ func isValidVersion(version string) bool {
 // shouldCreateFirewallRule decides whether this CLI creates the worker firewall
 // rule for the requested cluster version.
 //
-// CPO owns the rule from cpoFirewallMinimumVersion (5.0.0 GA) onwards. Pre-5.0
-// GA releases and every prerelease fall back to CLI creation: a
+// CPO owns the rule from cpoFirewallMinimumVersion (5.0.0 GA) onwards. Earlier
+// GA releases (4.x) and every prerelease fall back to CLI creation: a
 // prerelease may have been cut before the CPO firewall code landed, and its
 // version number cannot distinguish the two cases. Creating a rule CPO also
 // wants is harmless, because CPO adopts a marked rule it finds, whereas not

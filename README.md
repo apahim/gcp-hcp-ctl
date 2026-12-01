@@ -387,7 +387,7 @@ The control-plane-operator (CPO) owns the worker firewall rule
 in [openshift/hypershift#9640](https://github.com/openshift/hypershift/pull/9640)
 and was backported to release-5.0 in
 [openshift/hypershift#10096](https://github.com/openshift/hypershift/pull/10096),
-so pre-GA candidates may have no CPO firewall code. For those
+so 4.x payloads and pre-GA candidates may have no CPO firewall code. For those
 the CLI creates the rule. It matches CPO's desired state exactly, including the
 ownership marker in its description, so CPO adopts it instead of reporting
 `GCPFirewallOwnershipConflict`:
@@ -402,6 +402,7 @@ The decision follows the requested cluster version:
 | --- | --- |
 | unset (`network create` only) | Create the rule. Safe: CPO adopts a marked rule. |
 | pre-GA candidate, e.g. `5.0.0-ec.6`, `5.0.0-ec.7`, `5.1.0-ec.1` | Create the rule. A candidate's version number cannot prove the CPO firewall code is present; when it is, CPO adopts the marked rule. |
+| `< 5.0.0` GA release (`4.x`) | Create the rule. These payloads have no CPO firewall code. |
 | `>= 5.0.0` GA release | Create nothing; CPO is sole owner. |
 
 `cluster create --setup-infra` passes its own `--version` into network setup, so
