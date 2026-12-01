@@ -78,8 +78,8 @@ gcphcpctl cluster login my-cluster --kubeconfig ~/.kube/config
 
 Cluster commands use the platform API endpoint discovered from `--region` and
 `--env` (or their environment variables or config keys). To override the API
-endpoint, set `--api-endpoint`, `GCPHCPCTL_API_ENDPOINT`, or the `api_endpoint`
-config key.
+endpoint, set `--api-endpoint` (hidden from help), `GCPHCPCTL_API_ENDPOINT`, or
+the `api_endpoint` config key.
 
 #### Manual control-plane upgrades
 
@@ -524,8 +524,8 @@ gcphcpctl cluster create my-cluster --region us-central1 --env integration \
 | `--environment` / `--env` (hidden) | `GCPHCPCTL_ENVIRONMENT` | `environment` / `env` | Environment for endpoint discovery; not shown in help (default: `production`) |
 | `--output` / `-o` | - | `output` | Output format: `text`, `json`, `yaml` |
 | `--v=N` / `-v=N` | `GCPHCPCTL_VERBOSITY` | `verbosity` | Nonnegative integer, default `0`; HTTP metadata at `6`, headers at `7`, JSON bodies at `8`, curl/timing at `9`, untruncated JSON at `10` |
-| `--api-endpoint` | `GCPHCPCTL_API_ENDPOINT` | `api_endpoint` | Explicit platform API endpoint; overrides discovery |
-| `--oidc-endpoint` | `GCPHCPCTL_OIDC_ENDPOINT` | `oidc_endpoint` | Explicit OIDC issuer base URL; overrides discovery |
+| `--api-endpoint` (hidden) | `GCPHCPCTL_API_ENDPOINT` | `api_endpoint` | Explicit platform API endpoint; overrides discovery; not shown in help |
+| `--oidc-endpoint` (hidden) | `GCPHCPCTL_OIDC_ENDPOINT` | `oidc_endpoint` | Explicit OIDC issuer base URL; overrides discovery; not shown in help |
 
 Config file location: `~/.gcphcpctl/config.yaml`
 
@@ -549,11 +549,11 @@ they do not need `--region` when that endpoint is available. In environments
 still using regional discovery, they require `--region` to select a Platform API
 endpoint.
 
-**Precedence:** explicit endpoint flags, environment variables, and config values
-win over discovery, in that order. Regional commands skip discovery when both
-`--api-endpoint` and `--oidc-endpoint` are explicit; `role` and `rolebinding`
-commands skip it with an explicit `--api-endpoint`. In either case, neither
-`--env` nor `--region` is required.
+**Precedence:** explicit endpoint flags (hidden from help), environment
+variables, and config values win over discovery, in that order. Regional
+commands skip discovery when both `--api-endpoint` and `--oidc-endpoint` are
+explicit; `role` and `rolebinding` commands skip it with an explicit
+`--api-endpoint`. In either case, neither `--env` nor `--region` is required.
 For an environment without a discovery manifest, supply the endpoints explicitly.
 
 ## Project Structure
@@ -651,11 +651,11 @@ The CLI has the following command categories:
   point exists at `cmd/ops/main.go` for when that separation is needed.
 
 All commands inherit global `--project` and `--region` flags from the root
-command. Environment selection (default `production`) is available through
-`--environment`/`--env`, `GCPHCPCTL_ENVIRONMENT`, or config, but is hidden from
-help. Cluster and nodepool commands require either an explicit platform API
-endpoint or a discoverable region and environment. Configuration follows the
-priority: CLI flags > environment variables > config file.
+command. Environment selection (default `production`) and explicit endpoint
+overrides are available through flags, `GCPHCPCTL_*` environment variables, or
+config, but are hidden from help. Cluster and nodepool commands require either a
+discoverable region and environment or an explicit endpoint. Configuration
+follows the priority: CLI flags > environment variables > config file.
 
 ## Related Repositories
 

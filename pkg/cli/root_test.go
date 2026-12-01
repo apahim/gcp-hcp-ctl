@@ -405,9 +405,10 @@ func TestVerbosityHTTPInvocationIsolation(t *testing.T) {
 }
 
 // TestEnvironmentSelectionHiddenButFunctional checks the Private Preview posture:
-// environment selection stays available through the flag, its alias, the
-// environment variable, and the config file, but no help surface advertises it
-// and an unset environment resolves to production.
+// environment and endpoint overrides stay available through flags, environment
+// variables, and the config file, but no help surface advertises them and an
+// unset environment resolves to production unless an explicit API endpoint
+// bypasses discovery.
 func TestEnvironmentSelectionHiddenButFunctional(t *testing.T) {
 	for _, name := range []string{"GCPHCPCTL_ENVIRONMENT", "GCPHCPCTL_PROJECT", "GCPHCPCTL_REGION", "GCPHCPCTL_API_ENDPOINT", "GCPHCPCTL_OIDC_ENDPOINT"} {
 		t.Setenv(name, "")
@@ -436,7 +437,7 @@ func TestEnvironmentSelectionHiddenButFunctional(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			help := renderHelp(tc.args...)
-			for _, unwanted := range []string{"--env", "--environment", "GCPHCPCTL_ENVIRONMENT"} {
+			for _, unwanted := range []string{"--env", "--environment", "GCPHCPCTL_ENVIRONMENT", "--api-endpoint", "--oidc-endpoint", "GCPHCPCTL_API_ENDPOINT", "GCPHCPCTL_OIDC_ENDPOINT"} {
 				if strings.Contains(help, unwanted) {
 					t.Errorf("help advertises %q:\n%s", unwanted, help)
 				}
@@ -466,6 +467,24 @@ func TestEnvironmentSelectionHiddenButFunctional(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("hidden endpoint flags still parse and bypass the default environment", func(t *testing.T) {
+		var out bytes.Buffer
+		root := newRootCmd()
+		root.SetOut(&out)
+		root.SetArgs([]string{"config", "--config", filepath.Join(t.TempDir(), "missing.yaml"),
+			"--api-endpoint", "https://api.example.com", "--oidc-endpoint", "https://oidc.example.com"})
+		if err := root.Execute(); err != nil {
+			t.Fatal(err)
+		}
+		got := out.String()
+		if !strings.Contains(got, "api_endpoint: https://api.example.com") || !strings.Contains(got, "oidc_endpoint: https://oidc.example.com") {
+			t.Errorf("effective config does not show endpoint overrides:\n%s", got)
+		}
+		if strings.Contains(got, "environment:") {
+			t.Errorf("default environment should not be applied when an API endpoint is explicit:\n%s", got)
+		}
+	})
 }
 
 func TestLoadConfigUpdatesPersistentOutputFlag(t *testing.T) {

@@ -12,10 +12,10 @@ import (
 )
 
 // DefaultEnvironment is the environment selected when no flag, environment
-// variable, or config file value supplies one. It is applied as the final
-// fallback in Resolve, never as the flag's default value: a non-empty pflag
-// default would always win the merge and mask the environment variable and the
-// config file.
+// variable, or config file value supplies one and no explicit platform API
+// endpoint bypasses discovery. It is applied as the final fallback in Resolve,
+// never as the flag's default value: a non-empty pflag default would always win
+// the merge and mask the environment variable and the config file.
 const DefaultEnvironment = "production"
 
 // Config holds CLI settings from a source or the resolved effective values.
@@ -146,11 +146,20 @@ func FromEnvironment(getenv func(string) string) (Config, error) {
 // flag (including an empty value). An explicitly set verbosity flag or environment
 // value takes precedence even when zero.
 func Resolve(flags, environment, file Config, outputFlagSet, verbosityFlagSet bool) Config {
+	apiEndpoint := firstNonEmpty(flags.APIEndpoint, environment.APIEndpoint, file.APIEndpoint)
+	environmentValue := firstNonEmpty(flags.Environment, environment.Environment, file.Environment)
+	// An explicit API endpoint bypasses discovery, so the environment default
+	// would only add an unnecessary manifest fetch. Preserve the released
+	// behavior for explicit-endpoint users; region and OIDC discovery still work
+	// when no API endpoint is supplied.
+	if environmentValue == "" && apiEndpoint == "" {
+		environmentValue = DefaultEnvironment
+	}
 	resolved := Config{
 		Project:      firstNonEmpty(flags.Project, environment.Project, file.Project),
 		Region:       firstNonEmpty(flags.Region, environment.Region, file.Region),
-		Environment:  firstNonEmpty(flags.Environment, environment.Environment, file.Environment, DefaultEnvironment),
-		APIEndpoint:  firstNonEmpty(flags.APIEndpoint, environment.APIEndpoint, file.APIEndpoint),
+		Environment:  environmentValue,
+		APIEndpoint:  apiEndpoint,
 		OIDCEndpoint: firstNonEmpty(flags.OIDCEndpoint, environment.OIDCEndpoint, file.OIDCEndpoint),
 		Output:       firstNonEmpty(file.Output, "text"),
 		Verbosity:    file.Verbosity,

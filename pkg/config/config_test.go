@@ -283,6 +283,9 @@ func TestResolveDefaultEnvironment(t *testing.T) {
 		{name: "flag wins", flag: Config{Environment: "flag-env"}, env: Config{Environment: "env-env"}, file: Config{Environment: "file-env"}, want: "flag-env"},
 		{name: "environment variable beats file", env: Config{Environment: "env-env"}, file: Config{Environment: "file-env"}, want: "env-env"},
 		{name: "config file beats default", file: Config{Environment: "file-env"}, want: "file-env"},
+		{name: "explicit API endpoint suppresses the default", flag: Config{APIEndpoint: "https://api.example.com"}, want: ""},
+		{name: "explicit environment still wins with an API endpoint", flag: Config{APIEndpoint: "https://api.example.com", Environment: "integration"}, want: "integration"},
+		{name: "environment variable still wins with an API endpoint", env: Config{APIEndpoint: "https://api.example.com", Environment: "stage"}, want: "stage"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

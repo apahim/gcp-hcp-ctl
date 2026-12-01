@@ -58,10 +58,12 @@ Configuration priority: CLI flags > environment variables > config file (~/.gcph
 	flags.StringVar(&cfg.APIEndpoint, "api-endpoint", "", "Explicit platform API endpoint; overrides discovery (env: GCPHCPCTL_API_ENDPOINT)")
 	flags.StringVar(&cfg.OIDCEndpoint, "oidc-endpoint", "", "Explicit OIDC issuer base URL; overrides discovery (env: GCPHCPCTL_OIDC_ENDPOINT)")
 
-	// Keep environment selection available for internal and CI use without
-	// advertising it: pflag omits hidden flags from help, and Cobra renders both
-	// local and inherited flag blocks from the same usage text.
+	// Keep environment and endpoint overrides available for internal and CI use
+	// without advertising them: pflag omits hidden flags from help, and Cobra
+	// renders both local and inherited flag blocks from the same usage text.
 	_ = flags.MarkHidden("environment")
+	_ = flags.MarkHidden("api-endpoint")
+	_ = flags.MarkHidden("oidc-endpoint")
 
 	// Accept --env as an alias for --environment on the root and all subcommands.
 	root.SetGlobalNormalizationFunc(func(_ *pflag.FlagSet, name string) pflag.NormalizedName {

@@ -50,9 +50,9 @@ func TestMainExitsNonzeroOnCommandFailure(t *testing.T) {
 	}
 	// The command error is surfaced to stderr once, with no usage dump
 	// (SilenceUsage/SilenceErrors), no successful-list output, and no reference
-	// to the hidden environment flag.
+	// to the hidden targeting flags.
 	got := stderr.String()
-	if strings.Count(got, "--region is required for endpoint discovery") != 1 || strings.Contains(got, "Usage:") || strings.Contains(got, "No clusters found") || strings.Contains(got, "--env") {
+	if strings.Count(got, "no platform API endpoint available") != 1 || strings.Contains(got, "Usage:") || strings.Contains(got, "No clusters found") || strings.Contains(got, "--env") || strings.Contains(got, "--api-endpoint") {
 		t.Fatalf("unexpected command diagnostic: %q", got)
 	}
 }

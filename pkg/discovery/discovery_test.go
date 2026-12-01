@@ -106,10 +106,9 @@ func TestManifestURL(t *testing.T) {
 }
 
 func TestEndpointRequiredError(t *testing.T) {
-	// The message names the missing input without exposing manifest internals.
-	// An explicit endpoint is an escape hatch even when an environment is set.
-	// Environment selection is hidden from help, so no message names its flag.
-	noJargon := []string{"platform API endpoint", "OIDC issuer", "--env", "--environment"}
+	// The message names the missing input and the region inputs, without exposing
+	// manifest internals or naming hidden endpoint flags.
+	hidden := []string{"--env", "--environment", "--api-endpoint", "--oidc-endpoint"}
 	tests := []struct {
 		name         string
 		kind         Kind
@@ -118,21 +117,15 @@ func TestEndpointRequiredError(t *testing.T) {
 		wantAbsent   []string
 	}{
 		{
-			name:         "env set offers region or explicit endpoint",
-			environment:  "dev",
-			wantContains: []string{"--region is required", "GCPHCPCTL_REGION", "--api-endpoint"},
-			wantAbsent:   noJargon,
+			name:         "API endpoint missing names region inputs",
+			wantContains: []string{"no platform API endpoint available", "--region", "GCPHCPCTL_REGION", "region in config"},
+			wantAbsent:   hidden,
 		},
 		{
-			name:         "no env offers discovery or an explicit API endpoint",
-			wantContains: []string{"--region", "--api-endpoint", "GCPHCPCTL_API_ENDPOINT", "api_endpoint"},
-			wantAbsent:   noJargon,
-		},
-		{
-			name:         "no env, OIDC kind names the OIDC escape hatch, not the API one",
+			name:         "OIDC issuer missing names region inputs and not the API message",
 			kind:         KindOIDC,
-			wantContains: []string{"--region", "--oidc-endpoint", "GCPHCPCTL_OIDC_ENDPOINT", "oidc_endpoint"},
-			wantAbsent:   append([]string{"GCPHCPCTL_API_ENDPOINT"}, noJargon...),
+			wantContains: []string{"no OIDC issuer available", "--region", "GCPHCPCTL_REGION"},
+			wantAbsent:   append([]string{"platform API endpoint"}, hidden...),
 		},
 	}
 	for _, tc := range tests {
@@ -376,7 +369,7 @@ func TestRegion(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected error for region not in manifest")
 		}
-		if !strings.Contains(err.Error(), "europe-west1") || !strings.Contains(err.Error(), "gcphcpctl regions list") || strings.Contains(err.Error(), "--env") {
+		if !strings.Contains(err.Error(), "europe-west1") || !strings.Contains(err.Error(), "GCPHCPCTL_ENVIRONMENT=integration") || !strings.Contains(err.Error(), "gcphcpctl regions list") || strings.Contains(err.Error(), "--env") {
 			t.Errorf("error should name the region and suggest the regions list command without naming the hidden flag, got %v", err)
 		}
 	})
@@ -411,7 +404,7 @@ func TestFetchManifest(t *testing.T) {
 				if err == nil {
 					t.Fatal("expected DNS error")
 				}
-				want := fmt.Sprintf("Could not load endpoint discovery for environment %q.\n  Host: %s\n  Cause: DNS lookup returned %q.\n\nCheck the environment name and whether its discovery DNS record is available.%s", tc.environment, host.Hostname(), dnsErr.Err, tc.devHint)
+				want := fmt.Sprintf("Could not load endpoint discovery for environment %q.\n  Host: %s\n  Cause: DNS lookup returned %q.\n\nCheck network connectivity and whether the discovery service is available.%s", tc.environment, host.Hostname(), dnsErr.Err, tc.devHint)
 				if err.Error() != want {
 					t.Errorf("error = %q, want %q", err, want)
 				}
@@ -666,7 +659,7 @@ func TestAuthorizationResolution(t *testing.T) {
 		wantError    string
 		wantV1Fetch  int
 	}{
-		{name: "v2 absent without region", wantError: "set --region to use v1 regional discovery", wantV1Fetch: 1},
+		{name: "v2 absent without region", wantError: "set --region to use regional discovery", wantV1Fetch: 1},
 		{name: "v2 absent with inherited follower region", region: "us-east4", wantEndpoint: "https://api-e4.int.gcp-hcp.devshift.net", wantV1Fetch: 1},
 		{name: "global omitted without region", manifest: &Manifest{SchemaVersion: 2}, wantError: "global authorization endpoint is not configured"},
 		{name: "global omitted with inherited follower region", manifest: &Manifest{SchemaVersion: 2, Regions: map[string]RegionInfo{
