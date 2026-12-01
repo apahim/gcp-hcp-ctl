@@ -3,6 +3,7 @@ package version
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/auth"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/config"
@@ -55,14 +56,16 @@ func newCommand(resolver regionResolver) *cobra.Command {
 				return fmt.Errorf("reading region: %w", err)
 			}
 
-			if apiEndpoint == "" {
+			// Match platformrole: a whitespace-only endpoint is treated as absent
+			// so discovery still runs.
+			if strings.TrimSpace(apiEndpoint) == "" {
 				info, err := resolver.Region(cmd.Context(), &config.Config{Environment: environment, Region: region})
 				if err != nil {
 					return err
 				}
 				apiEndpoint = info.PlatformAPIEndpoint
 			}
-			if apiEndpoint == "" {
+			if strings.TrimSpace(apiEndpoint) == "" {
 				return discovery.EndpointRequiredError(discovery.KindAPI, environment)
 			}
 			// Tests inject a client to exercise resolution without credentials.

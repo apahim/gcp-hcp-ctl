@@ -417,7 +417,7 @@ func TestFetchManifest(t *testing.T) {
 				if err == nil {
 					t.Fatal("expected DNS error")
 				}
-				want := fmt.Sprintf("Could not load endpoint discovery for environment %q.\n  Host: %s\n  Cause: DNS lookup returned %q.\n\nCheck network connectivity and whether the discovery service is available.%s", tc.environment, host.Hostname(), dnsErr.Err, tc.devHint)
+				want := fmt.Sprintf("Could not load endpoint discovery for environment %q.\n  Host: %s\n  Cause: DNS lookup returned %q.\n\nCheck the environment name and whether the discovery service is reachable.%s", tc.environment, host.Hostname(), dnsErr.Err, tc.devHint)
 				if err.Error() != want {
 					t.Errorf("error = %q, want %q", err, want)
 				}
