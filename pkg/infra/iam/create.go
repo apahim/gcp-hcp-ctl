@@ -38,29 +38,19 @@ type WorkloadIdentityConfig struct {
 	Audience   string `json:"audience"`
 }
 
-// requiredServices are the Google Cloud services the IAM setup and the
-// deployed control plane depend on. iamcredentials.googleapis.com is not
-// called by this CLI: the hosted control plane uses it at runtime to exchange
-// workload identity tokens for service-account credentials in the project, and
-// node pools cannot create GCE instances when it is disabled.
-//
-// iam.googleapis.com and cloudresourcemanager.googleapis.com are deliberately
-// absent: Service Usage reports them DISABLED on projects where both APIs
-// demonstrably work (they are available regardless of the state flag), so
-// requiring them produces false failures. Their 403 errors are already
-// covered by the reactive hints in pkg/gcp/iam/client.go.
-var requiredServices = []string{
-	"iamcredentials.googleapis.com",
-}
-
 // checkRequiredServices fails fast when a required service is disabled,
-// instead of surfacing a confusing 403 from a later API call.
+// instead of surfacing a confusing 403 from a later API call. It enforces the
+// full documented project onboarding set (see gcpservices.RequiredServices);
+// in particular iamcredentials.googleapis.com is not called by this CLI, but
+// the hosted control plane uses it at runtime to exchange workload identity
+// tokens for service-account credentials in the project, and node pools
+// cannot create GCE instances when it is disabled.
 func checkRequiredServices(ctx context.Context, projectID string, logger logr.Logger) error {
 	client, err := gcpservices.NewClient(ctx, projectID)
 	if err != nil {
 		return fmt.Errorf("failed to create Service Usage client: %w", err)
 	}
-	if err := client.CheckRequired(ctx, requiredServices); err != nil {
+	if err := client.CheckRequired(ctx, gcpservices.RequiredServices); err != nil {
 		return fmt.Errorf("prerequisite check failed: %w", err)
 	}
 	logger.Info("Required Google Cloud services are enabled", "projectID", projectID)

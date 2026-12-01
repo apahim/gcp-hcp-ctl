@@ -16,6 +16,40 @@ import (
 // stateEnabled is the Service Usage state of an enabled service.
 const stateEnabled = "ENABLED"
 
+// RequiredServices are the Google Cloud services that must be enabled in the
+// target project before any infrastructure is created. The list mirrors the
+// documented project onboarding command:
+//
+//	gcloud services enable cloudresourcemanager.googleapis.com iam.googleapis.com \
+//	  iamcredentials.googleapis.com compute.googleapis.com dns.googleapis.com \
+//	  networkservices.googleapis.com networkmanagement.googleapis.com \
+//	  --project=$PROJECT_ID
+//
+// Checking the full set enforces the same project-level contract from every
+// infra entry point (iam create, network create, cluster create
+// --setup-infra), so a service disabled by a skipped onboarding step is
+// reported up front instead of surfacing a confusing 403 from a later API
+// call.
+//
+// iamcredentials.googleapis.com is not called by this CLI: the hosted control
+// plane uses it at runtime to exchange workload identity tokens for
+// service-account credentials in the project, and node pools cannot create
+// GCE instances when it is disabled.
+//
+// Note that Service Usage may report iam.googleapis.com and
+// cloudresourcemanager.googleapis.com as DISABLED on projects where both APIs
+// demonstrably work; the check flags them until the documented enable command
+// is run.
+var RequiredServices = []string{
+	"cloudresourcemanager.googleapis.com",
+	"iam.googleapis.com",
+	"iamcredentials.googleapis.com",
+	"compute.googleapis.com",
+	"dns.googleapis.com",
+	"networkservices.googleapis.com",
+	"networkmanagement.googleapis.com",
+}
+
 // Client wraps the GCP Service Usage API.
 type Client struct {
 	projectID string

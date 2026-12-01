@@ -15,9 +15,6 @@ import (
 
 const DefaultSubnetCIDR = "10.0.0.0/24"
 
-// requiredServices are the Google Cloud services the network setup depends on.
-var requiredServices = []string{"compute.googleapis.com"}
-
 type CreateOptions struct {
 	ProjectID  string
 	Region     string
@@ -158,13 +155,15 @@ func (o *CreateOptions) applyDefaults() {
 }
 
 // checkRequiredServices fails fast when a required service is disabled,
-// instead of surfacing a confusing 403 from a later API call.
+// instead of surfacing a confusing 403 from a later API call. It enforces the
+// full documented project onboarding set (see gcpservices.RequiredServices),
+// so every infra entry point checks the same project-level contract.
 func checkRequiredServices(ctx context.Context, projectID string, logger logr.Logger) error {
 	client, err := gcpservices.NewClient(ctx, projectID)
 	if err != nil {
 		return fmt.Errorf("failed to create Service Usage client: %w", err)
 	}
-	if err := client.CheckRequired(ctx, requiredServices); err != nil {
+	if err := client.CheckRequired(ctx, gcpservices.RequiredServices); err != nil {
 		return fmt.Errorf("prerequisite check failed: %w", err)
 	}
 	logger.Info("Required Google Cloud services are enabled", "projectID", projectID)

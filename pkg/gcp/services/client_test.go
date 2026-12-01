@@ -56,14 +56,38 @@ func serviceStateHandler(t *testing.T, states map[string]string) http.HandlerFun
 }
 
 func TestCheckRequiredAllEnabled(t *testing.T) {
-	client := newTestClient(t, "test-project", serviceStateHandler(t, map[string]string{
-		"iam.googleapis.com":            "ENABLED",
-		"iamcredentials.googleapis.com": "ENABLED",
-	}))
+	states := map[string]string{}
+	for _, name := range RequiredServices {
+		states[name] = "ENABLED"
+	}
+	client := newTestClient(t, "test-project", serviceStateHandler(t, states))
 
-	err := client.CheckRequired(context.Background(), []string{"iam.googleapis.com", "iamcredentials.googleapis.com"})
+	err := client.CheckRequired(context.Background(), RequiredServices)
 	if err != nil {
 		t.Fatalf("expected no error, got: %v", err)
+	}
+}
+
+// TestRequiredServicesMatchesOnboardingCommand pins the shared list to the
+// documented gcloud services enable onboarding command, so that any change
+// here is deliberate and mirrored in the project onboarding docs.
+func TestRequiredServicesMatchesOnboardingCommand(t *testing.T) {
+	want := []string{
+		"cloudresourcemanager.googleapis.com",
+		"iam.googleapis.com",
+		"iamcredentials.googleapis.com",
+		"compute.googleapis.com",
+		"dns.googleapis.com",
+		"networkservices.googleapis.com",
+		"networkmanagement.googleapis.com",
+	}
+	if len(RequiredServices) != len(want) {
+		t.Fatalf("RequiredServices has %d entries, want %d: %v", len(RequiredServices), len(want), RequiredServices)
+	}
+	for i, name := range want {
+		if RequiredServices[i] != name {
+			t.Errorf("RequiredServices[%d] = %q, want %q", i, RequiredServices[i], name)
+		}
 	}
 }
 
