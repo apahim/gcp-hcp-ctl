@@ -174,13 +174,18 @@ func manifestLegacyV1URL(environment string) (string, error) {
 }
 
 // EndpointRequiredError explains how a command can obtain a missing endpoint.
-// Discovery runs from the selected environment and region. The error names the
-// region inputs because environment and endpoint overrides are hidden from help
-// and are not something an end user can supply without already knowing a host.
-func EndpointRequiredError(kind Kind, _ string) error {
+// When no environment is selected, discovery cannot run at all, so the message
+// names the environment input instead of asking for a region the caller may
+// already have supplied. Otherwise it names the region inputs. Endpoint
+// overrides stay hidden from help and are not something an end user can supply
+// without already knowing a host.
+func EndpointRequiredError(kind Kind, environment string) error {
 	missing := "platform API endpoint"
 	if kind == KindOIDC {
 		missing = "OIDC issuer"
+	}
+	if environment == "" {
+		return fmt.Errorf("no %s available: set GCPHCPCTL_ENVIRONMENT (or environment in config) so endpoint discovery can run, or contact support if it persists", missing)
 	}
 	return fmt.Errorf("no %s available: set --region (or GCPHCPCTL_REGION or region in config) for endpoint discovery, or contact support if it persists", missing)
 }
@@ -230,7 +235,7 @@ func (resolver *Resolver) Region(ctx context.Context, cfg *config.Config) (Regio
 		// Point the user at the single actionable next step — the command that
 		// lists valid regions — rather than inlining the region list.
 		return RegionInfo{}, fmt.Errorf("region %q is not available for the selected environment; run 'GCPHCPCTL_ENVIRONMENT=%s gcphcpctl regions list' to see available regions",
-			cfg.Region, cfg.Environment)
+			cfg.Region, strings.ToLower(strings.TrimSpace(cfg.Environment)))
 	}
 	if info.PlatformAPIEndpoint == "" {
 		info.PlatformAPIEndpoint = entry.PlatformAPIEndpoint

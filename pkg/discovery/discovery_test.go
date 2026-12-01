@@ -118,14 +118,27 @@ func TestEndpointRequiredError(t *testing.T) {
 	}{
 		{
 			name:         "API endpoint missing names region inputs",
+			environment:  "production",
 			wantContains: []string{"no platform API endpoint available", "--region", "GCPHCPCTL_REGION", "region in config"},
 			wantAbsent:   hidden,
 		},
 		{
+			name:         "API endpoint missing with no environment names the environment",
+			wantContains: []string{"no platform API endpoint available", "GCPHCPCTL_ENVIRONMENT", "environment in config"},
+			wantAbsent:   append([]string{"--region"}, hidden...),
+		},
+		{
 			name:         "OIDC issuer missing names region inputs and not the API message",
 			kind:         KindOIDC,
+			environment:  "production",
 			wantContains: []string{"no OIDC issuer available", "--region", "GCPHCPCTL_REGION"},
 			wantAbsent:   append([]string{"platform API endpoint"}, hidden...),
+		},
+		{
+			name:         "OIDC issuer missing with no environment names the environment",
+			kind:         KindOIDC,
+			wantContains: []string{"no OIDC issuer available", "GCPHCPCTL_ENVIRONMENT", "environment in config"},
+			wantAbsent:   append([]string{"--region", "platform API endpoint"}, hidden...),
 		},
 	}
 	for _, tc := range tests {
@@ -365,7 +378,7 @@ func TestRegion(t *testing.T) {
 	})
 
 	t.Run("region not in manifest is an error pointing at regions list", func(t *testing.T) {
-		_, err := newResolver(newFetcher()).Region(context.Background(), &config.Config{Region: "europe-west1", Environment: "integration"})
+		_, err := newResolver(newFetcher()).Region(context.Background(), &config.Config{Region: "europe-west1", Environment: " integration "})
 		if err == nil {
 			t.Fatal("expected error for region not in manifest")
 		}
