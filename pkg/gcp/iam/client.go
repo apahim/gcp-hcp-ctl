@@ -46,12 +46,16 @@ type Client struct {
 }
 
 // NewClient creates a new IAM client using Application Default Credentials.
-func NewClient(ctx context.Context, projectID string) (*Client, error) {
-	iamService, err := iam.NewService(ctx, option.WithScopes(iam.CloudPlatformScope))
+// Options are applied to both backing services; tests inject endpoints and
+// HTTP clients this way.
+func NewClient(ctx context.Context, projectID string, opts ...option.ClientOption) (*Client, error) {
+	iamOpts := append([]option.ClientOption{option.WithScopes(iam.CloudPlatformScope)}, opts...)
+	iamService, err := iam.NewService(ctx, iamOpts...)
 	if err != nil {
 		return nil, wrapAuthError("creating IAM client", err)
 	}
-	crmService, err := cloudresourcemanager.NewService(ctx, option.WithScopes(cloudresourcemanager.CloudPlatformScope))
+	crmOpts := append([]option.ClientOption{option.WithScopes(cloudresourcemanager.CloudPlatformScope)}, opts...)
+	crmService, err := cloudresourcemanager.NewService(ctx, crmOpts...)
 	if err != nil {
 		return nil, wrapAuthError("creating Cloud Resource Manager client", err)
 	}
