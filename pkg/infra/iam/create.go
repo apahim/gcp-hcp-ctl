@@ -29,14 +29,12 @@ type oidcResolver interface {
 }
 
 type CreateOptions struct {
-	ProjectID           string
-	InfraID             string
-	ClusterOIDCJWKSFile string
-	OutputFile          string
-	OIDCIssuerURL       string
-	EnableIngress       bool
-	Version             string
-	ChannelGroup        string
+	ProjectID     string
+	InfraID       string
+	OutputFile    string
+	OIDCIssuerURL string
+	Version       string
+	ChannelGroup  string
 }
 
 type CreateOutput struct {
@@ -123,9 +121,9 @@ complete receipt may be wired into a cluster.`,
 
 // resolveOIDCIssuerURL fills OIDCIssuerURL from an explicit OIDC endpoint or,
 // when none is configured, from regional endpoint discovery. It is a no-op when
-// the caller already supplied a complete issuer URL or a JWKS file.
+// the caller already supplied a complete issuer URL.
 func (o *CreateOptions) resolveOIDCIssuerURL(ctx context.Context, effective *config.Config, resolver oidcResolver) error {
-	if o.OIDCIssuerURL != "" || o.ClusterOIDCJWKSFile != "" {
+	if o.OIDCIssuerURL != "" {
 		return nil
 	}
 
@@ -147,8 +145,7 @@ func (o *CreateOptions) resolveOIDCIssuerURL(ctx context.Context, effective *con
 
 // validateCatalogFlow rejects unsupported flag combinations before any
 // discovery or network work. The CLI is catalog-driven only; the legacy
-// embedded-bindings flow was removed (the programmatic engine survives for
-// `cluster create --setup-infra` until it is rewired).
+// embedded-bindings engine was removed.
 func (o *CreateOptions) validateCatalogFlow() error {
 	if o.Version == "" {
 		return fmt.Errorf("--version is required: iam create is catalog-driven; pass the release version whose IAM contract to create")
@@ -168,96 +165,6 @@ func (o *CreateOptions) ValidateInputs() error {
 	}
 	if o.OIDCIssuerURL == "" {
 		return fmt.Errorf("--oidc-issuer-url is required when no OIDC endpoint is configured or discoverable via --env/--region")
-	}
-	return nil
-}
-
-func (o *CreateOptions) Run(ctx context.Context, logger logr.Logger) error {
-	if err := gcpservices.CheckEnabled(ctx, o.ProjectID, logger); err != nil {
-		return err
-	}
-
-	results, err := o.CreateIAM(ctx, logger)
-	if err != nil {
-		return err
-	}
-	return o.writeOutput(results, logger)
-}
-
-// CreateIAM provisions the WIF pool, OIDC provider, and service accounts.
-// It does not itself verify that the required Google Cloud services are
-// enabled in the project; the iam create command checks this before calling,
-// and programmatic callers must do the same (see gcpservices.CheckEnabled).
-func (o *CreateOptions) CreateIAM(ctx context.Context, logger logr.Logger) (*CreateOutput, error) {
-	iamManager, err := NewManager(ctx, o.ProjectID, o.InfraID, o.ClusterOIDCJWKSFile, logger)
-	if err != nil {
-		return nil, fmt.Errorf("failed to initialize GCP clients: %w", err)
-	}
-
-	if o.OIDCIssuerURL != "" {
-		iamManager.SetOIDCIssuerURL(o.OIDCIssuerURL)
-	}
-	iamManager.SetEnableIngress(o.EnableIngress)
-
-	projectNumber, err := iamManager.GetProjectNumber(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("failed to validate project: %w", err)
-	}
-
-	results := &CreateOutput{
-		ProjectID:     o.ProjectID,
-		ProjectNumber: projectNumber,
-		InfraID:       o.InfraID,
-	}
-
-	poolID, err := iamManager.CreateWorkloadIdentityPool(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create Workload Identity Pool: %w", err)
-	}
-
-	providerID, providerAudience, err := iamManager.CreateOIDCProvider(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create OIDC Provider: %w", err)
-	}
-
-	serviceAccountEmails, err := iamManager.CreateServiceAccounts(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create service accounts: %w", err)
-	}
-
-	results.WorkloadIdentityPool = WorkloadIdentityConfig{
-		PoolID:     poolID,
-		ProviderID: providerID,
-		Audience:   providerAudience,
-	}
-	results.ServiceAccounts = serviceAccountEmails
-
-	logger.Info("Created GCP IAM infrastructure", "infraID", o.InfraID, "projectID", o.ProjectID, "serviceAccountsCreated", len(serviceAccountEmails))
-
-	return results, nil
-}
-
-func (o *CreateOptions) writeOutput(results *CreateOutput, logger logr.Logger) error {
-	out := os.Stdout
-	if len(o.OutputFile) > 0 {
-		var err error
-		out, err = os.Create(o.OutputFile)
-		if err != nil {
-			return fmt.Errorf("cannot create output file: %w", err)
-		}
-		defer func(out *os.File) {
-			if err := out.Close(); err != nil {
-				logger.Error(err, "Failed to close output file", "file", o.OutputFile)
-			}
-		}(out)
-	}
-	outputBytes, err := json.MarshalIndent(results, "", "  ")
-	if err != nil {
-		return fmt.Errorf("failed to serialize result: %w", err)
-	}
-	_, err = out.Write(outputBytes)
-	if err != nil {
-		return fmt.Errorf("failed to write result: %w", err)
 	}
 	return nil
 }
@@ -392,25 +299,4 @@ func (o *CreateOptions) writeReceipt(cmd *cobra.Command, receipt *Receipt) error
 	}
 	_, err = cmd.OutOrStdout().Write(data)
 	return err
-}
-
-func (o *CreateOptions) ValidateJWKSFile() error {
-	jwksData, err := os.ReadFile(o.ClusterOIDCJWKSFile)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return fmt.Errorf("cluster OIDC JWKS file does not exist: %s", o.ClusterOIDCJWKSFile)
-		}
-		return fmt.Errorf("failed to read JWKS file: %w", err)
-	}
-
-	var jwks map[string]interface{}
-	if err := json.Unmarshal(jwksData, &jwks); err != nil {
-		return fmt.Errorf("JWKS file contains invalid JSON: %w", err)
-	}
-
-	if _, exists := jwks["keys"]; !exists {
-		return fmt.Errorf("JWKS file must contain a 'keys' field")
-	}
-
-	return nil
 }

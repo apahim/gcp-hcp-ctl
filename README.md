@@ -31,26 +31,29 @@ Create, inspect, list, delete, and log in to clusters via the platform API serve
 ```bash
 # Step 1: Create network and IAM resources (customize as needed)
 gcphcpctl network create my-infra-id --project my-project --output-file network-output.json
-gcphcpctl iam create my-infra-id --project my-project --output-file iam-output.json
+gcphcpctl iam create my-infra-id --version 5.1.0-ec.3 \
+  --project my-project --output-file receipt.json
 
 # Step 2: Create a cluster using pre-created IAM and network configs
+# receipt.json must be a complete receipt from 'gcphcpctl iam create --version'
+# (see the IAM section); cluster create refuses partial, blocked or legacy files
 gcphcpctl cluster create my-cluster \
-  --iam-config-file iam-output.json \
+  --iam-config-file receipt.json \
   --network-config-file network-output.json \
   --version 5.1.0-ec.3 --channel-group candidate
 
 # Enable the cluster Ingress capability (*.apps DNS, default wildcard certificate)
-# iam-output.json must come from 'gcphcpctl iam create' (the receipt always
-# includes the ingress-op service account)
+# --enable-ingress is what opts in; the receipt always includes the ingress-op
+# service account, but the payload only wires it with the flag
 gcphcpctl cluster create my-cluster \
-  --iam-config-file iam-output.json \
+  --iam-config-file receipt.json \
   --network-config-file network-output.json \
   --version 5.1.0-ec.3 --channel-group candidate --enable-ingress
 
 # Dry run (show payload without creating)
 gcphcpctl cluster create my-cluster \
-  --iam-config-file iam-config.json \
-  --network-config-file network-config.json \
+  --iam-config-file receipt.json \
+  --network-config-file network-output.json \
   --dry-run
 
 # Get a cluster by name or ID
@@ -348,8 +351,15 @@ The run converges: existing resources with exactly the planned content are
 adopted, absent ones are created, and re-running after a partial failure
 completes the remainder. A receipt is written on every exit path (stdout by
 default, `--output-file` to keep it) with a `status` of `complete`, `partial`
-or `blocked`; pass a complete receipt to `cluster create --iam-config-file`.
-Only a complete receipt may be wired into a cluster.
+or `blocked`.
+
+`cluster create --iam-config-file` only accepts a complete receipt: partial,
+blocked, pre-catalog legacy files and receipts missing their contract pinning
+are refused with a re-run hint (the create run converges onto existing
+resources). The receipt's contract assertion is wired into the cluster as
+`spec.platform.gcp.iam` (the pinned WIFConfigTemplate application and the
+default Compute worker service account), which becomes the durable authority
+once the cluster is created — the receipt file is only the handover artifact.
 
 All create operations are idempotent (safe to run multiple times). Destroy
 operations tolerate not-found errors gracefully.
@@ -375,23 +385,24 @@ reports its email in `serviceAccounts.ingress-op`:
 ```
 
 `cluster create` sets
-`spec.platform.gcp.workloadIdentity.serviceAccountsRef.ingressEmail` from that
-field, and only then does the platform enable Ingress: the guest ingress operator
-publishes the `*.apps` Cloud DNS records and the platform stages the default
-wildcard certificate via ACME DNS-01 delegation. `ingressEmail` is immutable, so
-Ingress cannot be turned on after cluster creation.
+`spec.platform.gcp.workloadIdentity.serviceAccountsRef.ingressEmail` only when
+`--enable-ingress` is passed, and that field is what enables Ingress: the guest
+ingress operator publishes the `*.apps` Cloud DNS records and the platform
+stages the default wildcard certificate via ACME DNS-01 delegation.
 
-The presence of `serviceAccounts.ingress-op` in the IAM config decides whether
-Ingress is enabled; `--enable-ingress` only asserts that the account is there and
-fails otherwise.
+`--enable-ingress` is the capability signal. The `ingress-op` account is
+created unconditionally on every installation (the contract requires all
+components), so its presence in the receipt means nothing by itself: without
+the flag the payload omits `ingressEmail` and Ingress stays disabled.
+`ingressEmail` is immutable, so Ingress cannot be enabled after cluster
+creation — pass `--enable-ingress` at create time if you may want it; the
+infrastructure cost is nil either way.
 
-Role definitions live in `pkg/infra/iam/iam-bindings.json` (the legacy
-embedded flow used by `cluster create --setup-infra`); the catalog-driven
-`iam create` renders roles from the release's WIFConfigTemplate contract. The
-`ingress-op` entry matches
+`pkg/infra/iam/iam-bindings.json` remains the naming source for `iam destroy`
+teardown; the catalog-driven `iam create` renders roles from the release's
+WIFConfigTemplate contract. The `ingress-op` entry matches
 [openshift/hypershift#9958](https://github.com/openshift/hypershift/pull/9958)
-exactly; the legacy flow keeps it out of the default create path unless
-`--enable-ingress` is passed, while `iam destroy` always cleans it up.
+exactly; `iam destroy` always cleans it up, whether or not it was created.
 
 `iam destroy` deletes every definition, including the optional ingress account,
 whether or not it was created; missing service accounts are tolerated.
@@ -517,7 +528,7 @@ values in the config file.
 gcphcpctl regions list --env integration
 gcphcpctl cluster list --region us-central1 --env integration
 gcphcpctl cluster create my-cluster --region us-central1 --env integration \
-  --iam-config-file iam-output.json --network-config-file network-output.json \
+  --iam-config-file receipt.json --network-config-file network-output.json \
   --version 5.0.0 --project my-project
 ```
 

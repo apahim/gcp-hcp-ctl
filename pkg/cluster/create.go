@@ -253,9 +253,12 @@ func buildPayloadFromConfigs(iamConfigFile, networkConfigFile string, opts build
 	if err != nil {
 		return nil, fmt.Errorf("reading IAM config: %w", err)
 	}
-	var iamConfig iam.CreateOutput
+	var iamConfig iam.Receipt
 	if err := json.Unmarshal(iamData, &iamConfig); err != nil {
 		return nil, fmt.Errorf("parsing IAM config: %w", err)
+	}
+	if err := validateIAMReceipt(iamConfigFile, &iamConfig); err != nil {
+		return nil, err
 	}
 
 	if iamConfig.InfraID != "" {
@@ -286,7 +289,32 @@ func buildPayloadFromConfigs(iamConfigFile, networkConfigFile string, opts build
 	return assemblePayload(&iamConfig, &netConfig, opts)
 }
 
-func validatePayloadInputs(projectID, region string, iamOutput *iam.CreateOutput, netOutput *network.CreateOutput) error {
+// validateIAMReceipt enforces the strict receipt gate: only a complete
+// catalog-driven receipt may be wired into a cluster. The receipt's contract
+// assertion becomes spec.platform.gcp.iam on the Cluster, and a partial or
+// blocked receipt describes a half-created installation that the platform
+// must never accept. Legacy pre-catalog output files have no status field and
+// are refused with the re-run hint.
+func validateIAMReceipt(path string, receipt *iam.Receipt) error {
+	switch receipt.Status {
+	case iam.ReceiptComplete:
+	case iam.ReceiptPartial, iam.ReceiptBlocked:
+		return fmt.Errorf("IAM config %s is a %s receipt; a partial or blocked receipt cannot be wired into a cluster — re-run 'gcphcpctl iam create <infra-id> --version <version>' (the run converges onto existing resources) and pass the resulting complete receipt", path, receipt.Status)
+	case "":
+		return fmt.Errorf("IAM config %s is not a receipt: it predates the catalog-driven flow or was not produced by 'gcphcpctl iam create --version' — re-run 'gcphcpctl iam create <infra-id> --version <version> --output-file %s' and pass the resulting receipt", path, path)
+	default:
+		return fmt.Errorf("IAM config %s has unknown receipt status %q", path, receipt.Status)
+	}
+	if receipt.ContractName == "" || receipt.ContractUID == "" || receipt.ContractDigest == "" || receipt.PlanFingerprint == "" {
+		return fmt.Errorf("IAM config %s is missing contract pinning (contractName, contractUid, contractDigest or planFingerprint); regenerate it with 'gcphcpctl iam create <infra-id> --version <version>'", path)
+	}
+	if receipt.Plan == nil {
+		return fmt.Errorf("IAM config %s is missing the rendered plan; regenerate it with 'gcphcpctl iam create <infra-id> --version <version>'", path)
+	}
+	return nil
+}
+
+func validatePayloadInputs(projectID, region string, iamOutput *iam.Receipt, netOutput *network.CreateOutput) error {
 	if projectID == "" {
 		return fmt.Errorf("IAM config missing required field: projectId")
 	}
@@ -317,17 +345,22 @@ func validatePayloadInputs(projectID, region string, iamOutput *iam.CreateOutput
 	return nil
 }
 
-func assemblePayload(iamOutput *iam.CreateOutput, netOutput *network.CreateOutput, opts buildPayloadOptions) (*gcpv1.Cluster, error) {
+func assemblePayload(iamOutput *iam.Receipt, netOutput *network.CreateOutput, opts buildPayloadOptions) (*gcpv1.Cluster, error) {
 	if err := validatePayloadInputs(opts.projectID, opts.region, iamOutput, netOutput); err != nil {
 		return nil, err
 	}
 
-	// Ingress is opt-in: the payload carries ingressEmail only when the IAM
-	// config provides the ingress-operator service account. The field is
-	// immutable and Ingress cannot be enabled after cluster creation.
-	ingressEmail := strings.TrimSpace(iamOutput.ServiceAccounts[iam.IngressServiceAccountName])
-	if opts.enableIngress && ingressEmail == "" {
-		return nil, fmt.Errorf("IAM config missing required service account: %s (create the IAM config with 'gcphcpctl iam create --enable-ingress')", iam.IngressServiceAccountName)
+	// Ingress is opt-in via --enable-ingress. The receipt always carries the
+	// ingress-op service account (the contract requires all components), so
+	// its presence is not the capability signal: the payload carries
+	// ingressEmail only when the flag is set. The field is immutable and
+	// Ingress cannot be enabled after cluster creation.
+	ingressEmail := ""
+	if opts.enableIngress {
+		ingressEmail = strings.TrimSpace(iamOutput.ServiceAccounts[iam.IngressServiceAccountName])
+		if ingressEmail == "" {
+			return nil, fmt.Errorf("IAM config missing required service account: %s (regenerate the receipt with 'gcphcpctl iam create <infra-id> --version <version>')", iam.IngressServiceAccountName)
+		}
 	}
 
 	issuerURL := opts.issuerURL()
@@ -364,6 +397,17 @@ func assemblePayload(iamOutput *iam.CreateOutput, netOutput *network.CreateOutpu
 							NetworkEmail:         iamOutput.ServiceAccounts["cloud-network"],
 							IngressEmail:         ingressEmailRef(ingressEmail),
 						},
+					},
+					// The receipt's contract assertion becomes the durable
+					// authority on the Cluster: the platform receives the
+					// pinned contract application with the create POST.
+					IAM: &gcpv1.ClusterIAMSpec{
+						WorkerServiceAccount: iamOutput.Plan.WorkerServiceAccount,
+						TemplateApplications: []gcpv1.WIFConfigTemplateReference{{
+							Name:   iamOutput.ContractName,
+							UID:    iamOutput.ContractUID,
+							Digest: iamOutput.ContractDigest,
+						}},
 					},
 				},
 			},

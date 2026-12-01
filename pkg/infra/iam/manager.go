@@ -6,14 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"strings"
 
 	"github.com/go-logr/logr"
 
 	gcpiam "github.com/openshift-online/gcp-hcp-ctl/pkg/gcp/iam"
-
-	iamapi "google.golang.org/api/iam/v1"
 )
 
 //go:embed iam-bindings.json
@@ -36,13 +32,6 @@ type ServiceAccountDefinition struct {
 	Description        string                 `json:"description"`
 	Roles              []string               `json:"roles"`
 	K8sServiceAccounts []K8sServiceAccountRef `json:"k8sServiceAccounts,omitempty"`
-}
-
-// optionalServiceAccountNames lists the definitions that exist in the bindings
-// file but are created only on request. They stay in the file so teardown
-// always cleans them up. The ingress-operator account is the only one today.
-var optionalServiceAccountNames = map[string]bool{
-	IngressServiceAccountName: true,
 }
 
 // K8sServiceAccountRef identifies a Kubernetes ServiceAccount for WIF binding.
@@ -71,67 +60,27 @@ func LoadServiceAccountDefinitions() ([]ServiceAccountDefinition, error) {
 	return config.ServiceAccounts, nil
 }
 
-// serviceAccountDefinitions returns the definitions to create for this cluster.
-// Optional definitions, currently only the ingress-operator account, are created
-// only when enabled through SetEnableIngress. Every other definition is always
-// created.
-func (m *Manager) serviceAccountDefinitions() ([]ServiceAccountDefinition, error) {
-	definitions, err := LoadServiceAccountDefinitions()
-	if err != nil {
-		return nil, err
-	}
-	if m.enableIngress {
-		return definitions, nil
-	}
-
-	enabled := make([]ServiceAccountDefinition, 0, len(definitions))
-	for _, def := range definitions {
-		if optionalServiceAccountNames[def.Name] {
-			continue
-		}
-		enabled = append(enabled, def)
-	}
-	return enabled, nil
-}
-
 // iamClient is the immutable set of GCP IAM calls the Manager makes. It exists
-// so create and teardown paths can be tested without a GCP project; *gcpiam.Client
-// is the only production implementation.
+// so the teardown path can be tested without a GCP project; *gcpiam.Client is
+// the only production implementation. Creation goes through the catalog-driven
+// engine (preview.go/apply.go), not the Manager.
 type iamClient interface {
-	GetProjectNumber(ctx context.Context) (int64, error)
-	CreateWorkloadIdentityPool(ctx context.Context, parent, poolID string, pool *iamapi.WorkloadIdentityPool) error
-	GetWorkloadIdentityPool(ctx context.Context, resource string) (*iamapi.WorkloadIdentityPool, error)
-	PatchWorkloadIdentityPool(ctx context.Context, resource string, pool *iamapi.WorkloadIdentityPool, updateMask string) error
-	UndeleteWorkloadIdentityPool(ctx context.Context, resource string) error
 	DeleteWorkloadIdentityPool(ctx context.Context, resource string) error
-	CreateWorkloadIdentityProvider(ctx context.Context, parent, providerID string, provider *iamapi.WorkloadIdentityPoolProvider) error
-	GetWorkloadIdentityProvider(ctx context.Context, resource string) (*iamapi.WorkloadIdentityPoolProvider, error)
-	UpdateWorkloadIdentityProvider(ctx context.Context, resource string, provider *iamapi.WorkloadIdentityPoolProvider, updateMask string) error
-	UndeleteWorkloadIdentityProvider(ctx context.Context, resource string) error
 	DeleteWorkloadIdentityProvider(ctx context.Context, resource string) error
-	CreateServiceAccount(ctx context.Context, accountID string, sa *iamapi.ServiceAccount) (*iamapi.ServiceAccount, error)
 	DeleteServiceAccount(ctx context.Context, resource string) error
-	AddProjectIAMRoles(ctx context.Context, member string, roles []string) ([]string, error)
-	RemoveProjectIAMRoles(ctx context.Context, member string, roles []string) ([]string, error)
-	AddProjectRoleGrants(ctx context.Context, grants []gcpiam.ProjectRoleGrant) (map[string][]string, error)
 	RemoveProjectRoleGrants(ctx context.Context, grants []gcpiam.ProjectRoleGrant) (map[string][]string, error)
-	AddServiceAccountIAMRoles(ctx context.Context, resource, member string, roles []string) ([]string, error)
 }
 
-// Manager orchestrates IAM resource lifecycle using the GCP IAM client.
+// Manager orchestrates IAM teardown using the GCP IAM client.
 type Manager struct {
-	projectID     string
-	projectNumber string
-	infraID       string
-	oidcIssuerURL string
-	jwksFile      string
-	enableIngress bool
+	projectID string
+	infraID   string
 
 	client iamClient
 	logger logr.Logger
 }
 
-func NewManager(ctx context.Context, projectID string, infraID string, jwksFile string, logger logr.Logger) (*Manager, error) {
+func NewManager(ctx context.Context, projectID string, infraID string, logger logr.Logger) (*Manager, error) {
 	if infraID == "" {
 		return nil, fmt.Errorf("infraID is required")
 	}
@@ -147,341 +96,9 @@ func NewManager(ctx context.Context, projectID string, infraID string, jwksFile 
 	return &Manager{
 		projectID: projectID,
 		infraID:   infraID,
-		jwksFile:  jwksFile,
 		client:    client,
 		logger:    logger,
 	}, nil
-}
-
-// SetOIDCIssuerURL sets a custom OIDC issuer URL.
-func (m *Manager) SetOIDCIssuerURL(url string) {
-	m.oidcIssuerURL = url
-}
-
-// SetEnableIngress enables creation of the optional ingress-operator service
-// account. When disabled, the account is neither created nor reported.
-func (m *Manager) SetEnableIngress(enable bool) {
-	m.enableIngress = enable
-}
-
-func (m *Manager) GetProjectNumber(ctx context.Context) (string, error) {
-	if m.projectNumber != "" {
-		m.logger.V(1).Info("Using existing project number", "projectID", m.projectID, "projectNumber", m.projectNumber)
-		return m.projectNumber, nil
-	}
-	m.logger.V(1).Info("Retrieving project number", "projectID", m.projectID)
-
-	projectNumber, err := m.client.GetProjectNumber(ctx)
-	if err != nil {
-		return "", fmt.Errorf("failed to retrieve project number for %s: %w", m.projectID, err)
-	}
-
-	m.logger.V(1).Info("Retrieved project number", "projectNumber", projectNumber)
-	m.projectNumber = fmt.Sprintf("%d", projectNumber)
-	return m.projectNumber, nil
-}
-
-// ============================================================================
-// Create Methods
-// ============================================================================
-
-func (m *Manager) CreateWorkloadIdentityPool(ctx context.Context) (string, error) {
-	poolID := m.formatPoolID()
-	m.logger.Info("Creating Workload Identity Pool", "poolID", poolID)
-
-	pool := &iamapi.WorkloadIdentityPool{
-		Description: fmt.Sprintf("Workload Identity Pool for HyperShift cluster %s", m.infraID),
-		DisplayName: poolID,
-		Disabled:    false,
-	}
-	parent := fmt.Sprintf("projects/%s/locations/global", m.projectID)
-	err := m.client.CreateWorkloadIdentityPool(ctx, parent, poolID, pool)
-	if err != nil {
-		if isAlreadyExistsError(err) {
-			m.logger.V(1).Info("Workload Identity Pool already exists, checking state", "poolID", poolID)
-			return m.ensurePoolUsable(ctx, parent, poolID)
-		}
-		return "", fmt.Errorf("failed to create Workload Identity Pool: %w", err)
-	}
-
-	m.logger.Info("Created Workload Identity Pool", "poolID", poolID)
-	return poolID, nil
-}
-
-func (m *Manager) ensurePoolUsable(ctx context.Context, parent, poolID string) (string, error) {
-	poolResource := m.formatPoolResource(parent, poolID)
-
-	existingPool, err := m.client.GetWorkloadIdentityPool(ctx, poolResource)
-	if err != nil {
-		return "", fmt.Errorf("failed to get existing pool: %w", err)
-	}
-
-	if existingPool.State == "DELETED" {
-		m.logger.Info("Pool is soft-deleted, undeleting", "poolID", poolID)
-		if err := m.client.UndeleteWorkloadIdentityPool(ctx, poolResource); err != nil {
-			return "", fmt.Errorf("failed to undelete pool: %w", err)
-		}
-		m.logger.V(1).Info("Undeleted pool", "poolID", poolID)
-
-		existingPool, err = m.client.GetWorkloadIdentityPool(ctx, poolResource)
-		if err != nil {
-			return "", fmt.Errorf("failed to get pool after undelete: %w", err)
-		}
-	}
-
-	if existingPool.Disabled {
-		m.logger.Info("Pool is disabled, enabling", "poolID", poolID)
-		existingPool.Disabled = false
-		if err := m.client.PatchWorkloadIdentityPool(ctx, poolResource, existingPool, "disabled"); err != nil {
-			return "", fmt.Errorf("failed to enable pool: %w", err)
-		}
-		m.logger.V(1).Info("Enabled pool", "poolID", poolID)
-	}
-
-	m.logger.V(1).Info("Pool is usable", "poolID", poolID)
-	return poolID, nil
-}
-
-func (m *Manager) CreateOIDCProvider(ctx context.Context) (string, string, error) {
-	providerID := m.formatProviderID()
-	m.logger.Info("Creating OIDC Provider", "providerID", providerID)
-
-	var (
-		jwksJson string
-		err      error
-	)
-	if m.jwksFile != "" {
-		jwksJson, err = loadAndValidateJWKS(m.jwksFile)
-		if err != nil {
-			return "", "", err
-		}
-		m.logger.V(1).Info("Using inline JWKS for OIDC provider")
-	} else {
-		m.logger.V(1).Info("No JWKS file provided; GCP will fetch keys from issuer URL")
-	}
-
-	issuerURI := m.formatIssuerURI()
-	m.logger.V(1).Info("Using OIDC issuer URI", "issuerURI", issuerURI)
-
-	providerAudience := m.formatProviderAudience()
-	oidc := &iamapi.Oidc{
-		AllowedAudiences: []string{defaultOIDCAudience},
-		IssuerUri:        issuerURI,
-		JwksJson:         jwksJson,
-	}
-	if jwksJson == "" {
-		oidc.ForceSendFields = []string{"JwksJson"}
-	}
-
-	provider := &iamapi.WorkloadIdentityPoolProvider{
-		Description: fmt.Sprintf("OIDC Provider for HyperShift cluster %s", m.infraID),
-		DisplayName: providerID,
-		Disabled:    false,
-		Oidc:        oidc,
-		AttributeMapping: map[string]string{
-			"google.subject": "assertion.sub",
-		},
-	}
-	parent := m.formatPoolParent()
-	if err := m.client.CreateWorkloadIdentityProvider(ctx, parent, providerID, provider); err != nil {
-		if isAlreadyExistsError(err) {
-			m.logger.V(1).Info("OIDC Provider already exists, checking state", "providerID", providerID)
-			return m.ensureProviderUsable(ctx, providerID, provider, providerAudience)
-		}
-		return "", "", fmt.Errorf("failed to create OIDC Provider: %w", err)
-	}
-
-	m.logger.Info("Created OIDC Provider", "providerID", providerID)
-	return providerID, providerAudience, nil
-}
-
-func (m *Manager) ensureProviderUsable(ctx context.Context, providerID string, expectedProvider *iamapi.WorkloadIdentityPoolProvider, providerAudience string) (string, string, error) {
-	providerResource := m.formatProviderResource()
-
-	existingProvider, err := m.client.GetWorkloadIdentityProvider(ctx, providerResource)
-	if err != nil {
-		return "", "", fmt.Errorf("failed to get existing provider: %w", err)
-	}
-
-	if existingProvider.State == "DELETED" {
-		m.logger.Info("Provider is soft-deleted, undeleting", "providerID", providerID)
-		if err := m.client.UndeleteWorkloadIdentityProvider(ctx, providerResource); err != nil {
-			return "", "", fmt.Errorf("failed to undelete provider: %w", err)
-		}
-		m.logger.V(1).Info("Undeleted provider", "providerID", providerID)
-
-		existingProvider, err = m.client.GetWorkloadIdentityProvider(ctx, providerResource)
-		if err != nil {
-			return "", "", fmt.Errorf("failed to get provider after undelete: %w", err)
-		}
-	}
-
-	disabledMismatch := existingProvider.Disabled
-
-	var issuerMismatch, jwksMismatch bool
-	if existingProvider.Oidc == nil || expectedProvider.Oidc == nil {
-		m.logger.V(1).Info("Provider has nil OIDC config, treating as mismatch",
-			"providerID", providerID,
-			"existingOidcNil", existingProvider.Oidc == nil,
-			"expectedOidcNil", expectedProvider.Oidc == nil)
-		issuerMismatch = true
-		jwksMismatch = true
-	} else {
-		issuerMismatch = existingProvider.Oidc.IssuerUri != expectedProvider.Oidc.IssuerUri
-		jwksMismatch = !m.compareJWKS(existingProvider.Oidc.JwksJson, expectedProvider.Oidc.JwksJson)
-	}
-
-	needsUpdate := disabledMismatch || issuerMismatch || jwksMismatch
-
-	if needsUpdate {
-		m.logger.Info("Updating provider configuration", "providerID", providerID)
-		m.logger.V(1).Info("Provider mismatch details",
-			"disabledMismatch", disabledMismatch,
-			"issuerMismatch", issuerMismatch,
-			"jwksMismatch", jwksMismatch)
-
-		expectedProvider.Name = providerResource
-		expectedProvider.Disabled = false
-		if err := m.client.UpdateWorkloadIdentityProvider(ctx, providerResource, expectedProvider, "disabled,oidc.jwks_json,oidc.issuer_uri"); err != nil {
-			return "", "", fmt.Errorf("failed to update provider: %w", err)
-		}
-		m.logger.V(1).Info("Updated provider", "providerID", providerID)
-	} else {
-		m.logger.V(1).Info("Provider is already usable", "providerID", providerID)
-	}
-
-	return providerID, providerAudience, nil
-}
-
-// CreateServiceAccounts creates the Google Service Accounts defined in the
-// template, assigns their roles, and creates WIF bindings. Optional definitions
-// are created only when enabled through SetEnableIngress.
-func (m *Manager) CreateServiceAccounts(ctx context.Context) (map[string]string, error) {
-	serviceAccountEmails := make(map[string]string)
-
-	definitions, err := m.serviceAccountDefinitions()
-	if err != nil {
-		return nil, fmt.Errorf("failed to load service account definitions: %w", err)
-	}
-
-	for _, def := range definitions {
-		m.logger.V(1).Info("Processing service account", "name", def.Name)
-
-		var email string
-		err = retryWithBackoff(ctx, m.logger, fmt.Sprintf("createServiceAccount-%s", def.Name), func() error {
-			var createErr error
-			email, createErr = m.createServiceAccount(ctx, def)
-			return createErr
-		})
-		if err != nil {
-			return nil, fmt.Errorf("failed to create service account %s: %w", def.Name, err)
-		}
-		serviceAccountEmails[def.Name] = email
-	}
-
-	// Grant every project role in a single read-modify-write of the project IAM
-	// policy. The policy is one project-scoped document, so granting per account
-	// multiplies the ETag conflicts when two clusters are created concurrently.
-	grants := make([]gcpiam.ProjectRoleGrant, 0, len(definitions))
-	for _, def := range definitions {
-		if len(def.Roles) == 0 {
-			continue
-		}
-		grants = append(grants, gcpiam.ProjectRoleGrant{
-			Member: m.formatServiceAccountMember(serviceAccountEmails[def.Name]),
-			Roles:  def.Roles,
-		})
-	}
-	if len(grants) > 0 {
-		err := retryWithBackoff(ctx, m.logger, "assignRoleGrants", func() error {
-			return m.assignRoleGrants(ctx, grants)
-		})
-		if err != nil {
-			return nil, fmt.Errorf("failed to assign project roles: %w", err)
-		}
-	}
-
-	for _, def := range definitions {
-		email := serviceAccountEmails[def.Name]
-		for i, k8sSA := range def.K8sServiceAccounts {
-			err := retryWithBackoff(ctx, m.logger, fmt.Sprintf("createWIFBinding-%s-%d", def.Name, i), func() error {
-				return m.createWorkloadIdentityBinding(ctx, email, &k8sSA)
-			})
-			if err != nil {
-				return nil, fmt.Errorf("failed to create WIF binding for %s: %w", def.Name, err)
-			}
-		}
-
-		m.logger.Info("Configured service account", "name", def.Name, "email", email)
-	}
-
-	return serviceAccountEmails, nil
-}
-
-func (m *Manager) createServiceAccount(ctx context.Context, def ServiceAccountDefinition) (string, error) {
-	accountID := m.formatServiceAccountID(def.Name)
-	email := m.formatServiceAccountEmail(def.Name)
-
-	m.logger.V(1).Info("Creating service account", "accountID", accountID)
-
-	sa := &iamapi.ServiceAccount{
-		DisplayName: def.DisplayName,
-		Description: def.Description,
-	}
-
-	_, err := m.client.CreateServiceAccount(ctx, accountID, sa)
-	if err != nil {
-		if isAlreadyExistsError(err) {
-			m.logger.V(1).Info("Service account already exists", "email", email)
-			return email, nil
-		}
-		return "", err
-	}
-
-	m.logger.V(1).Info("Created service account", "email", email)
-	return email, nil
-}
-
-func (m *Manager) assignRoleGrants(ctx context.Context, grants []gcpiam.ProjectRoleGrant) error {
-	if len(grants) == 0 {
-		return nil
-	}
-
-	m.logger.V(1).Info("Assigning project IAM roles", "members", len(grants))
-
-	added, err := m.client.AddProjectRoleGrants(ctx, grants)
-	if err != nil {
-		return fmt.Errorf("failed to assign roles: %w", err)
-	}
-
-	for _, grant := range grants {
-		if len(added[grant.Member]) > 0 {
-			m.logger.V(1).Info("Added project IAM role bindings", "member", grant.Member, "added", added[grant.Member])
-		} else {
-			m.logger.V(1).Info("All role bindings already exist", "member", grant.Member)
-		}
-	}
-	return nil
-}
-
-func (m *Manager) createWorkloadIdentityBinding(ctx context.Context, serviceAccountEmail string, k8sSA *K8sServiceAccountRef) error {
-	member := m.formatWIFPrincipal(k8sSA.Namespace, k8sSA.Name)
-	resource := m.formatServiceAccountResource(serviceAccountEmail)
-	k8sSAName := fmt.Sprintf("%s/%s", k8sSA.Namespace, k8sSA.Name)
-
-	m.logger.V(1).Info("Checking WIF binding", "k8sSA", k8sSAName, "gsaEmail", serviceAccountEmail)
-
-	added, err := m.client.AddServiceAccountIAMRoles(ctx, resource, member, []string{workloadIdentityUserRole})
-	if err != nil {
-		return fmt.Errorf("failed to create WIF binding: %w", err)
-	}
-
-	if len(added) > 0 {
-		m.logger.V(1).Info("Created WIF binding", "k8sSA", k8sSAName, "gsaEmail", serviceAccountEmail)
-	} else {
-		m.logger.V(1).Info("WIF binding already exists", "k8sSA", k8sSAName, "gsaEmail", serviceAccountEmail)
-	}
-	return nil
 }
 
 // ============================================================================
@@ -620,24 +237,8 @@ func (m *Manager) formatProviderID() string {
 	return fmt.Sprintf("%s-k8s-provider", m.infraID)
 }
 
-func (m *Manager) formatProviderAudience() string {
-	return fmt.Sprintf("//iam.googleapis.com/projects/%s/locations/global/workloadIdentityPools/%s/providers/%s",
-		m.projectNumber, m.formatPoolID(), m.formatProviderID())
-}
-
-func (m *Manager) formatIssuerURI() string {
-	if m.oidcIssuerURL != "" {
-		return m.oidcIssuerURL
-	}
-	return fmt.Sprintf("https://hypershift-%s-oidc", m.infraID)
-}
-
-func (m *Manager) formatServiceAccountID(componentName string) string {
-	return fmt.Sprintf("%s-%s", m.infraID, componentName)
-}
-
 func (m *Manager) formatServiceAccountEmail(componentName string) string {
-	return fmt.Sprintf("%s@%s.iam.gserviceaccount.com", m.formatServiceAccountID(componentName), m.projectID)
+	return fmt.Sprintf("%s-%s@%s.iam.gserviceaccount.com", m.infraID, componentName, m.projectID)
 }
 
 func (m *Manager) formatServiceAccountResource(serviceAccountEmail string) string {
@@ -646,11 +247,6 @@ func (m *Manager) formatServiceAccountResource(serviceAccountEmail string) strin
 
 func (m *Manager) formatServiceAccountMember(serviceAccountEmail string) string {
 	return fmt.Sprintf("serviceAccount:%s", serviceAccountEmail)
-}
-
-func (m *Manager) formatWIFPrincipal(namespace, serviceAccountName string) string {
-	return fmt.Sprintf("principal://iam.googleapis.com/projects/%s/locations/global/workloadIdentityPools/%s/subject/system:serviceaccount:%s:%s",
-		m.projectNumber, m.formatPoolID(), namespace, serviceAccountName)
 }
 
 func (m *Manager) formatPoolResource(parent, poolID string) string {
@@ -663,54 +259,4 @@ func (m *Manager) formatPoolParent() string {
 
 func (m *Manager) formatProviderResource() string {
 	return fmt.Sprintf("%s/providers/%s", m.formatPoolParent(), m.formatProviderID())
-}
-
-// ============================================================================
-// JWKS Helpers
-// ============================================================================
-
-func loadAndValidateJWKS(filePath string) (string, error) {
-	jwksData, err := os.ReadFile(filePath)
-	if err != nil {
-		return "", fmt.Errorf("failed to read JWKS file: %w", err)
-	}
-	var js map[string]any
-	if err := json.Unmarshal(jwksData, &js); err != nil {
-		return "", fmt.Errorf("JWKS file contains invalid JSON: %w", err)
-	}
-	return string(jwksData), nil
-}
-
-func (m *Manager) compareJWKS(jwks1, jwks2 string) bool {
-	jwks1 = strings.TrimSpace(jwks1)
-	jwks2 = strings.TrimSpace(jwks2)
-
-	if jwks1 == "" && jwks2 == "" {
-		return true
-	}
-	if jwks1 == "" || jwks2 == "" {
-		return false
-	}
-
-	var obj1, obj2 map[string]any
-
-	if err := json.Unmarshal([]byte(jwks1), &obj1); err != nil {
-		m.logger.V(1).Info("Failed to parse existing JWKS JSON", "error", err)
-		return false
-	}
-
-	if err := json.Unmarshal([]byte(jwks2), &obj2); err != nil {
-		m.logger.V(1).Info("Failed to parse expected JWKS JSON", "error", err)
-		return false
-	}
-
-	canonical1, err1 := json.Marshal(obj1)
-	canonical2, err2 := json.Marshal(obj2)
-
-	if err1 != nil || err2 != nil {
-		m.logger.V(1).Info("Failed to marshal JWKS for comparison", "err1", err1, "err2", err2)
-		return false
-	}
-
-	return string(canonical1) == string(canonical2)
 }

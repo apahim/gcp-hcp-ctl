@@ -80,7 +80,7 @@ func (o *DestroyOptions) Run(ctx context.Context, logger logr.Logger) error {
 }
 
 func (o *DestroyOptions) DestroyIAM(ctx context.Context, logger logr.Logger) error {
-	iamManager, err := NewManager(ctx, o.ProjectID, o.InfraID, "", logger)
+	iamManager, err := NewManager(ctx, o.ProjectID, o.InfraID, logger)
 	if err != nil {
 		return fmt.Errorf("failed to initialize GCP clients: %w", err)
 	}

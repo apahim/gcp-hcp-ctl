@@ -156,7 +156,7 @@ func TestDestroyIAM(t *testing.T) {
 	t.Run("When every step succeeds it should remove accounts, provider and pool", func(t *testing.T) {
 		client := newFakeIAMClient()
 
-		if err := destroyIAM(context.Background(), newTestManager(client, true)); err != nil {
+		if err := destroyIAM(context.Background(), newTestManager(client)); err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
 		if len(client.deletedServiceAccounts) != 7 {
@@ -174,7 +174,7 @@ func TestDestroyIAM(t *testing.T) {
 		client := newFakeIAMClient()
 		client.removeRolesErr = &googleapi.Error{Code: 403, Message: "permission denied"}
 
-		err := destroyIAM(context.Background(), newTestManager(client, true))
+		err := destroyIAM(context.Background(), newTestManager(client))
 		if err == nil {
 			t.Fatal("expected an error when role removal fails")
 		}
@@ -201,7 +201,7 @@ func TestDestroyIAM(t *testing.T) {
 		client.deleteProvErr = &googleapi.Error{Code: 500, Message: "backend error"}
 		client.deletePoolErr = &googleapi.Error{Code: 500, Message: "backend error"}
 
-		err := destroyIAM(context.Background(), newTestManager(client, true))
+		err := destroyIAM(context.Background(), newTestManager(client))
 		if err == nil {
 			t.Fatal("expected an error when every step fails")
 		}

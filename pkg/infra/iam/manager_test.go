@@ -3,8 +3,6 @@ package iam
 import (
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -30,12 +28,6 @@ func TestManagerFormatServiceAccountMethods(t *testing.T) {
 		expected string
 	}{
 		{
-			name:     "When formatServiceAccountID is called it should return correct ID",
-			method:   m.formatServiceAccountID,
-			arg:      "nodepool-mgmt",
-			expected: "test-infra-nodepool-mgmt",
-		},
-		{
 			name:     "When formatServiceAccountEmail is called it should return correct email",
 			method:   m.formatServiceAccountEmail,
 			arg:      "nodepool-mgmt",
@@ -58,79 +50,6 @@ func TestManagerFormatServiceAccountMethods(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got := tt.method(tt.arg)
-			if got != tt.expected {
-				t.Errorf("expected %q, got %q", tt.expected, got)
-			}
-		})
-	}
-}
-
-func TestManagerFormatWIFPrincipal(t *testing.T) {
-	m := &Manager{
-		projectNumber: "123456789",
-		infraID:       "test-infra",
-		logger:        logr.Discard(),
-	}
-
-	tests := []struct {
-		name      string
-		namespace string
-		saName    string
-		expected  string
-	}{
-		{
-			name:      "When formatWIFPrincipal is called with kube-system namespace it should return correct principal",
-			namespace: "kube-system",
-			saName:    "control-plane-operator",
-			expected:  "principal://iam.googleapis.com/projects/123456789/locations/global/workloadIdentityPools/test-infra-wi-pool/subject/system:serviceaccount:kube-system:control-plane-operator",
-		},
-		{
-			name:      "When formatWIFPrincipal is called with custom namespace it should return correct principal",
-			namespace: "openshift-cloud-controller-manager",
-			saName:    "cloud-controller-manager",
-			expected:  "principal://iam.googleapis.com/projects/123456789/locations/global/workloadIdentityPools/test-infra-wi-pool/subject/system:serviceaccount:openshift-cloud-controller-manager:cloud-controller-manager",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := m.formatWIFPrincipal(tt.namespace, tt.saName)
-			if got != tt.expected {
-				t.Errorf("expected %q, got %q", tt.expected, got)
-			}
-		})
-	}
-}
-
-func TestManagerFormatIssuerURI(t *testing.T) {
-	tests := []struct {
-		name          string
-		oidcIssuerURL string
-		infraID       string
-		expected      string
-	}{
-		{
-			name:          "When custom OIDC issuer URL is set it should return the custom URL",
-			oidcIssuerURL: "https://custom-oidc.example.com",
-			infraID:       "test-infra",
-			expected:      "https://custom-oidc.example.com",
-		},
-		{
-			name:          "When no custom OIDC issuer URL is set it should derive from infraID",
-			oidcIssuerURL: "",
-			infraID:       "test-infra",
-			expected:      "https://hypershift-test-infra-oidc",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			m := &Manager{
-				oidcIssuerURL: tt.oidcIssuerURL,
-				infraID:       tt.infraID,
-				logger:        logr.Discard(),
-			}
-			got := m.formatIssuerURI()
 			if got != tt.expected {
 				t.Errorf("expected %q, got %q", tt.expected, got)
 			}
@@ -426,9 +345,6 @@ func TestLoadServiceAccountDefinitions(t *testing.T) {
 		if ingressDef == nil {
 			t.Fatalf("expected to find %s service account definition", IngressServiceAccountName)
 		}
-		if !optionalServiceAccountNames[IngressServiceAccountName] {
-			t.Errorf("expected %s to be the gated optional account", IngressServiceAccountName)
-		}
 		if len(ingressDef.Roles) != 1 || ingressDef.Roles[0] != "roles/dns.admin" {
 			t.Errorf("expected %s roles [roles/dns.admin], got %v", IngressServiceAccountName, ingressDef.Roles)
 		}
@@ -437,67 +353,6 @@ func TestLoadServiceAccountDefinitions(t *testing.T) {
 		}
 		if got := ingressDef.K8sServiceAccounts[0]; got.Namespace != "openshift-ingress-operator" || got.Name != "ingress-operator" {
 			t.Errorf("unexpected WIF binding %+v", got)
-		}
-	})
-}
-
-func TestManagerServiceAccountDefinitions(t *testing.T) {
-	names := func(definitions []ServiceAccountDefinition) []string {
-		got := make([]string, 0, len(definitions))
-		for _, def := range definitions {
-			got = append(got, def.Name)
-		}
-		return got
-	}
-
-	t.Run("When ingress is disabled it should skip the optional ingress account", func(t *testing.T) {
-		m := &Manager{logger: logr.Discard()}
-
-		definitions, err := m.serviceAccountDefinitions()
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		got := names(definitions)
-		if len(got) != 6 {
-			t.Fatalf("expected 6 definitions, got %d: %v", len(got), got)
-		}
-		for _, name := range got {
-			if name == IngressServiceAccountName {
-				t.Errorf("expected %s to be skipped", IngressServiceAccountName)
-			}
-		}
-	})
-
-	t.Run("When SetEnableIngress enables it the definitions should include the ingress account", func(t *testing.T) {
-		m := &Manager{logger: logr.Discard()}
-		m.SetEnableIngress(true)
-
-		definitions, err := m.serviceAccountDefinitions()
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		got := names(definitions)
-		if len(got) != 7 {
-			t.Fatalf("expected 7 definitions, got %d: %v", len(got), got)
-		}
-		if got[len(got)-1] != IngressServiceAccountName {
-			t.Errorf("expected %s to be included, got %v", IngressServiceAccountName, got)
-		}
-	})
-
-	t.Run("When SetEnableIngress is called with false after true it should skip it again", func(t *testing.T) {
-		m := &Manager{logger: logr.Discard()}
-		m.SetEnableIngress(true)
-		m.SetEnableIngress(false)
-
-		definitions, err := m.serviceAccountDefinitions()
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		for _, name := range names(definitions) {
-			if name == IngressServiceAccountName {
-				t.Errorf("expected %s to be skipped", IngressServiceAccountName)
-			}
 		}
 	})
 }
@@ -636,158 +491,13 @@ func TestIsAlreadyExistsError(t *testing.T) {
 	}
 }
 
-func TestLoadAndValidateJWKS(t *testing.T) {
-	tests := []struct {
-		name          string
-		fileContent   string
-		setupFile     bool
-		expectedError string
-		expectedJSON  bool
-	}{
-		{
-			name:         "When valid JWKS file is provided it should return the content",
-			fileContent:  `{"keys": [{"kty": "RSA", "use": "sig", "kid": "test-key"}]}`,
-			setupFile:    true,
-			expectedJSON: true,
-		},
-		{
-			name:          "When file does not exist it should return error",
-			setupFile:     false,
-			expectedError: "failed to read JWKS file",
-		},
-		{
-			name:          "When file contains invalid JSON it should return error",
-			fileContent:   `{not valid json}`,
-			setupFile:     true,
-			expectedError: "JWKS file contains invalid JSON",
-		},
-		{
-			name:         "When file contains empty JSON object it should return it",
-			fileContent:  `{}`,
-			setupFile:    true,
-			expectedJSON: true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var filePath string
-			if tt.setupFile {
-				tmpDir := t.TempDir()
-				filePath = filepath.Join(tmpDir, "jwks.json")
-				if err := os.WriteFile(filePath, []byte(tt.fileContent), 0644); err != nil {
-					t.Fatalf("failed to create test file: %v", err)
-				}
-			} else {
-				filePath = filepath.Join(t.TempDir(), "non-existent.json")
-			}
-
-			result, err := loadAndValidateJWKS(filePath)
-
-			if tt.expectedError != "" {
-				if err == nil {
-					t.Errorf("expected error containing %q, got nil", tt.expectedError)
-					return
-				}
-				if !strings.Contains(err.Error(), tt.expectedError) {
-					t.Errorf("expected error containing %q, got %q", tt.expectedError, err.Error())
-				}
-			} else {
-				if err != nil {
-					t.Errorf("expected no error, got %v", err)
-					return
-				}
-				if tt.expectedJSON {
-					if result != tt.fileContent {
-						t.Errorf("expected %q, got %q", tt.fileContent, result)
-					}
-				}
-			}
-		})
-	}
-}
-
-func TestCompareJWKS(t *testing.T) {
-	m := &Manager{logger: logr.Discard()}
-
-	tests := []struct {
-		name     string
-		jwks1    string
-		jwks2    string
-		expected bool
-	}{
-		{
-			name:     "When both are empty it should return true",
-			jwks1:    "",
-			jwks2:    "",
-			expected: true,
-		},
-		{
-			name:     "When both are whitespace-only it should return true",
-			jwks1:    "  ",
-			jwks2:    "  \t ",
-			expected: true,
-		},
-		{
-			name:     "When first is empty and second is not it should return false",
-			jwks1:    "",
-			jwks2:    `{"keys": []}`,
-			expected: false,
-		},
-		{
-			name:     "When first is non-empty and second is empty it should return false",
-			jwks1:    `{"keys": []}`,
-			jwks2:    "",
-			expected: false,
-		},
-		{
-			name:     "When both contain identical JSON it should return true",
-			jwks1:    `{"keys": [{"kty": "RSA"}]}`,
-			jwks2:    `{"keys": [{"kty": "RSA"}]}`,
-			expected: true,
-		},
-		{
-			name:     "When both contain semantically equal JSON with different formatting it should return true",
-			jwks1:    `{"keys":[{"kty":"RSA"}]}`,
-			jwks2:    `{ "keys" : [ { "kty" : "RSA" } ] }`,
-			expected: true,
-		},
-		{
-			name:     "When JSON content differs it should return false",
-			jwks1:    `{"keys": [{"kty": "RSA"}]}`,
-			jwks2:    `{"keys": [{"kty": "EC"}]}`,
-			expected: false,
-		},
-		{
-			name:     "When first contains invalid JSON it should return false",
-			jwks1:    `{not json}`,
-			jwks2:    `{"keys": []}`,
-			expected: false,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := m.compareJWKS(tt.jwks1, tt.jwks2)
-			if got != tt.expected {
-				t.Errorf("expected %v, got %v", tt.expected, got)
-			}
-		})
-	}
-}
-
-// fakeIAMClient records the calls the Manager makes and lets a test inject
-// failures per operation.
+// fakeIAMClient is a destroy-only fake of the GCP IAM client: creation goes
+// through the catalog-driven engine and has its own tests (apply_test.go).
 type fakeIAMClient struct {
 	deletedServiceAccounts []string
 	deletedProviders       []string
 	deletedPools           []string
 	removedRoleMembers     map[string][]string
-	createdServiceAccounts map[string]bool
-	addedRoleMembers       map[string][]string
-	wifBindings            map[string][]string
-	createServiceAccountID string
-	addRoleGrantsCalls     int
 	removeRoleGrantsCalls  int
 
 	removeRolesErr error
@@ -798,28 +508,9 @@ type fakeIAMClient struct {
 
 func newFakeIAMClient() *fakeIAMClient {
 	return &fakeIAMClient{
-		removedRoleMembers:     map[string][]string{},
-		createdServiceAccounts: map[string]bool{},
-		addedRoleMembers:       map[string][]string{},
-		wifBindings:            map[string][]string{},
+		removedRoleMembers: map[string][]string{},
 	}
 }
-
-func (f *fakeIAMClient) GetProjectNumber(context.Context) (int64, error) { return 123456789, nil }
-
-func (f *fakeIAMClient) CreateWorkloadIdentityPool(context.Context, string, string, *iamapi.WorkloadIdentityPool) error {
-	return nil
-}
-
-func (f *fakeIAMClient) GetWorkloadIdentityPool(context.Context, string) (*iamapi.WorkloadIdentityPool, error) {
-	return nil, nil
-}
-
-func (f *fakeIAMClient) PatchWorkloadIdentityPool(context.Context, string, *iamapi.WorkloadIdentityPool, string) error {
-	return nil
-}
-
-func (f *fakeIAMClient) UndeleteWorkloadIdentityPool(context.Context, string) error { return nil }
 
 func (f *fakeIAMClient) DeleteWorkloadIdentityPool(_ context.Context, resource string) error {
 	if f.deletePoolErr != nil {
@@ -829,31 +520,12 @@ func (f *fakeIAMClient) DeleteWorkloadIdentityPool(_ context.Context, resource s
 	return nil
 }
 
-func (f *fakeIAMClient) CreateWorkloadIdentityProvider(context.Context, string, string, *iamapi.WorkloadIdentityPoolProvider) error {
-	return nil
-}
-
-func (f *fakeIAMClient) GetWorkloadIdentityProvider(context.Context, string) (*iamapi.WorkloadIdentityPoolProvider, error) {
-	return nil, nil
-}
-
-func (f *fakeIAMClient) UpdateWorkloadIdentityProvider(context.Context, string, *iamapi.WorkloadIdentityPoolProvider, string) error {
-	return nil
-}
-
-func (f *fakeIAMClient) UndeleteWorkloadIdentityProvider(context.Context, string) error { return nil }
-
 func (f *fakeIAMClient) DeleteWorkloadIdentityProvider(_ context.Context, resource string) error {
 	if f.deleteProvErr != nil {
 		return f.deleteProvErr
 	}
 	f.deletedProviders = append(f.deletedProviders, resource)
 	return nil
-}
-
-func (f *fakeIAMClient) CreateServiceAccount(_ context.Context, accountID string, _ *iamapi.ServiceAccount) (*iamapi.ServiceAccount, error) {
-	f.createdServiceAccounts[accountID] = true
-	return &iamapi.ServiceAccount{}, nil
 }
 
 func (f *fakeIAMClient) DeleteServiceAccount(_ context.Context, resource string) error {
@@ -864,29 +536,6 @@ func (f *fakeIAMClient) DeleteServiceAccount(_ context.Context, resource string)
 	}
 	f.deletedServiceAccounts = append(f.deletedServiceAccounts, resource)
 	return nil
-}
-
-func (f *fakeIAMClient) AddProjectIAMRoles(_ context.Context, member string, roles []string) ([]string, error) {
-	f.addedRoleMembers[member] = append(f.addedRoleMembers[member], roles...)
-	return roles, nil
-}
-
-func (f *fakeIAMClient) RemoveProjectIAMRoles(_ context.Context, member string, roles []string) ([]string, error) {
-	if f.removeRolesErr != nil {
-		return nil, f.removeRolesErr
-	}
-	f.removedRoleMembers[member] = append(f.removedRoleMembers[member], roles...)
-	return roles, nil
-}
-
-func (f *fakeIAMClient) AddProjectRoleGrants(_ context.Context, grants []gcpiam.ProjectRoleGrant) (map[string][]string, error) {
-	f.addRoleGrantsCalls++
-	added := make(map[string][]string, len(grants))
-	for _, g := range grants {
-		f.addedRoleMembers[g.Member] = append(f.addedRoleMembers[g.Member], g.Roles...)
-		added[g.Member] = append(added[g.Member], g.Roles...)
-	}
-	return added, nil
 }
 
 func (f *fakeIAMClient) RemoveProjectRoleGrants(_ context.Context, grants []gcpiam.ProjectRoleGrant) (map[string][]string, error) {
@@ -902,71 +551,13 @@ func (f *fakeIAMClient) RemoveProjectRoleGrants(_ context.Context, grants []gcpi
 	return removed, nil
 }
 
-func (f *fakeIAMClient) AddServiceAccountIAMRoles(_ context.Context, resource, member string, roles []string) ([]string, error) {
-	f.wifBindings[resource] = append(f.wifBindings[resource], member)
-	return roles, nil
-}
-
-func newTestManager(client iamClient, enableIngress bool) *Manager {
+func newTestManager(client iamClient) *Manager {
 	return &Manager{
-		projectID:     "test-project",
-		projectNumber: "123456789",
-		infraID:       "test-infra",
-		client:        client,
-		logger:        logr.Discard(),
-		enableIngress: enableIngress,
+		projectID: "test-project",
+		infraID:   "test-infra",
+		client:    client,
+		logger:    logr.Discard(),
 	}
-}
-
-func TestCreateServiceAccounts(t *testing.T) {
-	t.Run("When ingress is disabled it should not create the ingress account", func(t *testing.T) {
-		client := newFakeIAMClient()
-
-		emails, err := newTestManager(client, false).CreateServiceAccounts(context.Background())
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if len(emails) != 6 {
-			t.Errorf("expected 6 service account emails, got %d: %v", len(emails), emails)
-		}
-		if _, ok := emails[IngressServiceAccountName]; ok {
-			t.Errorf("expected %s to be absent from the output", IngressServiceAccountName)
-		}
-		if client.createdServiceAccounts["test-infra-"+IngressServiceAccountName] {
-			t.Errorf("expected %s not to be created", IngressServiceAccountName)
-		}
-		if len(client.addedRoleMembers) != 6 {
-			t.Errorf("expected roles for 6 accounts, got %d", len(client.addedRoleMembers))
-		}
-	})
-
-	t.Run("When ingress is enabled it should create the ingress account with its role and WIF binding", func(t *testing.T) {
-		client := newFakeIAMClient()
-
-		emails, err := newTestManager(client, true).CreateServiceAccounts(context.Background())
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if len(emails) != 7 {
-			t.Fatalf("expected 7 service account emails, got %d", len(emails))
-		}
-		wantEmail := "test-infra-ingress-op@test-project.iam.gserviceaccount.com"
-		if got := emails[IngressServiceAccountName]; got != wantEmail {
-			t.Errorf("expected %s email %q, got %q", IngressServiceAccountName, wantEmail, got)
-		}
-		if !client.createdServiceAccounts["test-infra-ingress-op"] {
-			t.Error("expected the ingress account to be created")
-		}
-		member := "serviceAccount:" + wantEmail
-		if got := client.addedRoleMembers[member]; len(got) != 1 || got[0] != "roles/dns.admin" {
-			t.Errorf("expected roles/dns.admin for %s, got %v", member, got)
-		}
-		wifPrincipal := "principal://iam.googleapis.com/projects/123456789/locations/global/workloadIdentityPools/test-infra-wi-pool/subject/system:serviceaccount:openshift-ingress-operator:ingress-operator"
-		bindings := client.wifBindings["projects/test-project/serviceAccounts/"+wantEmail]
-		if len(bindings) != 1 || bindings[0] != wifPrincipal {
-			t.Errorf("expected the ingress WIF binding %q, got %v", wifPrincipal, bindings)
-		}
-	})
 }
 
 func TestDeleteServiceAccounts(t *testing.T) {
@@ -976,7 +567,7 @@ func TestDeleteServiceAccounts(t *testing.T) {
 	t.Run("When every account exists it should delete all of them including ingress", func(t *testing.T) {
 		client := newFakeIAMClient()
 
-		if err := newTestManager(client, true).DeleteServiceAccounts(context.Background()); err != nil {
+		if err := newTestManager(client).DeleteServiceAccounts(context.Background()); err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
 		if len(client.deletedServiceAccounts) != 7 {
@@ -996,7 +587,7 @@ func TestDeleteServiceAccounts(t *testing.T) {
 			return nil
 		}
 
-		if err := newTestManager(client, false).DeleteServiceAccounts(context.Background()); err != nil {
+		if err := newTestManager(client).DeleteServiceAccounts(context.Background()); err != nil {
 			t.Fatalf("expected not-found for the ingress account to be tolerated, got %v", err)
 		}
 		if len(client.deletedServiceAccounts) != 6 {
@@ -1008,7 +599,7 @@ func TestDeleteServiceAccounts(t *testing.T) {
 		client := newFakeIAMClient()
 		client.removeRolesErr = &googleapi.Error{Code: 403, Message: "permission denied"}
 
-		err := newTestManager(client, true).DeleteServiceAccounts(context.Background())
+		err := newTestManager(client).DeleteServiceAccounts(context.Background())
 		if err == nil {
 			t.Fatal("expected a teardown error when role removal fails")
 		}
@@ -1022,19 +613,8 @@ func TestDeleteServiceAccounts(t *testing.T) {
 }
 
 func TestProjectRoleGrantsAreBatched(t *testing.T) {
-	client := newFakeIAMClient()
-	if _, err := newTestManager(client, true).CreateServiceAccounts(context.Background()); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if client.addRoleGrantsCalls != 1 {
-		t.Fatalf("expected one project IAM policy write for all accounts, got %d", client.addRoleGrantsCalls)
-	}
-	if len(client.addedRoleMembers) != 7 {
-		t.Fatalf("expected grants for 7 accounts, got %d", len(client.addedRoleMembers))
-	}
-
 	destroyClient := newFakeIAMClient()
-	if err := newTestManager(destroyClient, true).DeleteServiceAccounts(context.Background()); err != nil {
+	if err := newTestManager(destroyClient).DeleteServiceAccounts(context.Background()); err != nil {
 		t.Fatalf("unexpected destroy error: %v", err)
 	}
 	if destroyClient.removeRoleGrantsCalls != 1 {
