@@ -118,7 +118,8 @@ func (o *DestroyOptions) DestroyNetwork(ctx context.Context, logger logr.Logger)
 	}
 
 	if err := mgr.DeleteNetwork(ctx); err != nil {
-		return fmt.Errorf("failed to delete VPC network: %w", err)
+		return fmt.Errorf("failed to delete VPC network: %w\n\nGCP refuses to delete a network that a firewall rule still references. This CLI does not delete firewall rules: remove any remaining %s-internal-cluster or legacy %s-allow-kubelet rule manually, e.g.\n  gcloud compute firewall-rules delete %s-internal-cluster",
+			err, o.InfraID, o.InfraID, o.InfraID)
 	}
 
 	return nil

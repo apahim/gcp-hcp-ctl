@@ -454,7 +454,6 @@ func TestNetworkCreateOptions(t *testing.T) {
 		projectID: "test-project",
 		region:    "us-central1",
 		infraID:   "test-infra",
-		version:   "5.2.0",
 	})
 
 	if opts.ProjectID != "test-project" {

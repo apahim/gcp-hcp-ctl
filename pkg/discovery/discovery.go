@@ -352,7 +352,7 @@ type discoveryHostNotFoundError struct {
 }
 
 func (err *discoveryHostNotFoundError) Error() string {
-	message := fmt.Sprintf("Could not load endpoint discovery for environment %q.\n  Host: %s\n  Cause: DNS lookup returned %q.\n\nCheck network connectivity and whether the discovery service is available.", err.environment, err.host, err.reason)
+	message := fmt.Sprintf("Could not load endpoint discovery for environment %q.\n  Host: %s\n  Cause: DNS lookup returned %q.\n\nCheck the environment name and whether the discovery service is reachable.", err.environment, err.host, err.reason)
 	if envLabel(err.environment) == "dev" {
 		message += "\nFor a shared dev environment, select it with GCPHCPCTL_ENVIRONMENT=<infra-id>.dev or the environment config key."
 	}

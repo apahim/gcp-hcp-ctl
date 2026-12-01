@@ -25,7 +25,7 @@ func TestUpgradeControlPlaneRequiresVersion(t *testing.T) {
 }
 
 func TestUpgradeControlPlanePatchesCluster(t *testing.T) {
-	for _, version := range []string{"5.0", "5.0.9", "5.0.0-ec.6"} {
+	for _, version := range []string{"5.0", "5.0.9", "5.1.0-ec.6"} {
 		for _, format := range []string{"text", "json", "yaml"} {
 			t.Run(version+"/"+format, func(t *testing.T) {
 				const ingressEmail = "ingress@example-project.iam.gserviceaccount.com"
