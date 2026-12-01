@@ -92,12 +92,12 @@ Two modes of operation:
      gcphcpctl cluster create my-cluster \
        --iam-config-file iam-config.json \
        --network-config-file network-config.json \
-       --version 5.0.0 --channel-group candidate
+       --version 5.1.0-ec.3 --channel-group candidate
 
   2. Setup infra: provision IAM and network automatically, then create cluster
      gcphcpctl cluster create my-cluster \
        --setup-infra --project my-project \
-       --version 5.0.0 --channel-group candidate
+       --version 5.1.0-ec.3 --channel-group candidate
 
 Both --iam-config-file and --network-config-file are required in config-file mode.
 

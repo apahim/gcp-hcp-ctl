@@ -36,7 +36,7 @@ func newCreateCmd() *cobra.Command {
     --replicas 3 --instance-type n2-standard-8 --disk-size 200
   gcphcpctl nodepool create workers --cluster my-cluster \
     --zone us-central1-a --subnet my-subnet \
-    --replicas 2 --version 5.0.0 --channel-group candidate`,
+    --replicas 2 --version 5.1.0-ec.3 --channel-group candidate`,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 {
 				return fmt.Errorf("nodepool name is required\n\nUsage: %s", cmd.UseLine())

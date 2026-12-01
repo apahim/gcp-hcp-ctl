@@ -33,24 +33,24 @@ Create, inspect, list, delete, and log in to clusters via the platform API serve
 gcphcpctl cluster create my-cluster \
   --iam-config-file iam-config.json \
   --network-config-file network-config.json \
-  --version 5.0.0 --channel-group candidate
+  --version 5.1.0-ec.3 --channel-group candidate
 
 # Create a cluster with automatic infrastructure provisioning
 gcphcpctl cluster create my-cluster \
   --setup-infra --project my-project \
-  --version 5.0.0 --channel-group candidate
+  --version 5.1.0-ec.3 --channel-group candidate
 
 # Enable the cluster Ingress capability (*.apps DNS, default wildcard certificate)
 # iam-config.json must come from 'gcphcpctl iam create --enable-ingress'
 gcphcpctl cluster create my-cluster \
   --iam-config-file iam-config.json \
   --network-config-file network-config.json \
-  --version 5.0.0 --channel-group candidate --enable-ingress
+  --version 5.1.0-ec.3 --channel-group candidate --enable-ingress
 
 # Same in one step: create the ingress account during --setup-infra
 gcphcpctl cluster create my-cluster \
   --setup-infra --project my-project --enable-ingress \
-  --version 5.0.0 --channel-group candidate
+  --version 5.1.0-ec.3 --channel-group candidate
 
 # Dry run (show payload without creating)
 gcphcpctl cluster create my-cluster \
@@ -120,7 +120,7 @@ gcphcpctl nodepool create workers --cluster my-cluster \
   --replicas 3 --instance-type n2-standard-8 --disk-size 200
 gcphcpctl nodepool create workers --cluster my-cluster \
   --zone us-central1-a --subnet my-subnet \
-  --replicas 2 --version 5.0.0 --channel-group candidate
+  --replicas 2 --version 5.1.0-ec.3 --channel-group candidate
 
 # Get a nodepool by name or ID
 gcphcpctl nodepool get my-nodepool
