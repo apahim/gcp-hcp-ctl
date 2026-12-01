@@ -107,8 +107,9 @@ const (
 	// roles.
 	PermissionNotSupported PermissionSupport = "NOT_SUPPORTED"
 	// PermissionTesting means the permission is being tested for custom-role
-	// compatibility. Using it needs a deliberate documented policy; the CLI
-	// refuses it by default.
+	// compatibility. Using it needs a deliberate documented policy; the
+	// published catalog contract is that policy, so the CLI records a warning
+	// and proceeds.
 	PermissionTesting PermissionSupport = "TESTING"
 	// PermissionUnknown means the API reported a support level this CLI does
 	// not recognize. Whether GCP accepts the permission in a custom role is

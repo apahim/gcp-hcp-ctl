@@ -9,9 +9,14 @@ import (
 	"strings"
 
 	"github.com/go-logr/logr"
+	"github.com/openshift-online/gcp-hcp-ctl/pkg/auth"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/config"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/discovery"
+	gcpiam "github.com/openshift-online/gcp-hcp-ctl/pkg/gcp/iam"
 	gcpservices "github.com/openshift-online/gcp-hcp-ctl/pkg/gcp/services"
+	"github.com/openshift-online/gcp-hcp-ctl/pkg/internal/access"
+	"github.com/openshift-online/gcp-hcp-ctl/pkg/output"
+	"github.com/openshift-online/gcp-hcp-ctl/pkg/platformapi"
 	"github.com/spf13/cobra"
 )
 
@@ -28,6 +33,9 @@ type CreateOptions struct {
 	OutputFile          string
 	OIDCIssuerURL       string
 	EnableIngress       bool
+	Version             string
+	ChannelGroup        string
+	DryRun              bool
 }
 
 type CreateOutput struct {
@@ -75,6 +83,12 @@ All operations are idempotent and safe to run multiple times.`,
 			opts.InfraID = args[0]
 			opts.ProjectID, _ = cmd.Flags().GetString("project")
 
+			// Reject ambiguous or unsupported flag combinations before any
+			// discovery or network work.
+			if err := opts.validateCatalogFlow(); err != nil {
+				return err
+			}
+
 			// Derive the issuer URL only when the caller hasn't supplied a
 			// complete issuer URL or a JWKS file. An explicit OIDC endpoint is
 			// sufficient; IAM never needs the platform API endpoint, so do not
@@ -87,6 +101,9 @@ All operations are idempotent and safe to run multiple times.`,
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			logger := logr.FromSlogHandler(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+			if opts.Version != "" {
+				return opts.runPreview(cmd, effective, resolver, logger)
+			}
 			return opts.Run(cmd.Context(), logger)
 		},
 	}
@@ -95,6 +112,9 @@ All operations are idempotent and safe to run multiple times.`,
 	cmd.Flags().StringVar(&opts.OutputFile, "output-file", "", "Path to output JSON file with GSA details (default: stdout)")
 	cmd.Flags().StringVar(&opts.OIDCIssuerURL, "oidc-issuer-url", "", "OIDC issuer URL for WIF provider (defaults to the discovered OIDC endpoint + /{infra-id})")
 	cmd.Flags().BoolVar(&opts.EnableIngress, "enable-ingress", false, "Also create the optional ingress-operator service account, needed to enable the cluster Ingress capability")
+	cmd.Flags().StringVar(&opts.Version, "version", "", "Exact release version whose catalog IAM contract to plan against (catalog-driven flow)")
+	cmd.Flags().StringVar(&opts.ChannelGroup, "channel-group", "stable", "Channel group the release must belong to (catalog-driven flow)")
+	cmd.Flags().BoolVar(&opts.DryRun, "dry-run", false, "Zero-write preview: resolve, plan and preflight without creating a journal or any cloud resource (requires --version)")
 
 	return cmd
 }
@@ -120,6 +140,30 @@ func (o *CreateOptions) resolveOIDCIssuerURL(ctx context.Context, effective *con
 	}
 
 	o.OIDCIssuerURL = fmt.Sprintf("%s/%s", strings.TrimRight(issuerEndpoint, "/"), o.InfraID)
+	return nil
+}
+
+// validateCatalogFlow rejects flag combinations that are ambiguous or
+// unsupported in the catalog-driven flow.
+func (o *CreateOptions) validateCatalogFlow() error {
+	if o.Version == "" {
+		if o.DryRun {
+			return fmt.Errorf("--dry-run requires --version: the legacy flow has no preview")
+		}
+		return nil
+	}
+	if !o.DryRun {
+		return fmt.Errorf("--version currently requires --dry-run: the confirmed create (with its ownership journal) is not implemented yet")
+	}
+	if o.ClusterOIDCJWKSFile != "" {
+		return fmt.Errorf("--oidc-jwks-file is not supported with --version: the catalog-driven flow rejects inline JWKS, use --oidc-issuer-url")
+	}
+	if o.EnableIngress {
+		return fmt.Errorf("--enable-ingress is not supported with --version: the ingress component is contract-required in the catalog-driven flow")
+	}
+	if o.ChannelGroup == "" {
+		return fmt.Errorf("--channel-group is required with --version")
+	}
 	return nil
 }
 
@@ -229,6 +273,67 @@ func (o *CreateOptions) writeOutput(results *CreateOutput, logger logr.Logger) e
 	_, err = out.Write(outputBytes)
 	if err != nil {
 		return fmt.Errorf("failed to write result: %w", err)
+	}
+	return nil
+}
+
+// runPreview executes the zero-write preview path of iam create: resolve the
+// contract from the catalog, read current cloud state, plan, preflight and
+// report. It never writes; blocking findings exit non-zero after the preview
+// is printed.
+func (o *CreateOptions) runPreview(cmd *cobra.Command, effective *config.Config, resolver oidcResolver, logger logr.Logger) error {
+	ctx := cmd.Context()
+	// The preview needs the platform API for catalog resolution. An explicit
+	// endpoint wins; otherwise regional discovery provides it. This is
+	// separate from the issuer resolution in PreRunE, which never triggers
+	// platform API discovery.
+	endpoint, _ := cmd.Flags().GetString("api-endpoint")
+	if strings.TrimSpace(endpoint) == "" {
+		info, err := resolver.Region(ctx, effective)
+		if err != nil {
+			return err
+		}
+		endpoint = info.PlatformAPIEndpoint
+	}
+	if strings.TrimSpace(endpoint) == "" {
+		return discovery.EndpointRequiredError(discovery.KindAPI, effective.Environment)
+	}
+	platform := access.Client(cmd)
+	if platform == nil {
+		client, err := platformapi.NewClient(endpoint, o.ProjectID, auth.NewTokenSource(auth.PlatformAPIAudience))
+		if err != nil {
+			return err
+		}
+		platform = client
+	}
+	cloud, err := gcpiam.NewClient(ctx, o.ProjectID)
+	if err != nil {
+		return err
+	}
+	servicesClient, err := gcpservices.NewClient(ctx, o.ProjectID)
+	if err != nil {
+		return err
+	}
+	logger.Info("Running zero-write preview", "version", o.Version, "channelGroup", o.ChannelGroup, "infraID", o.InfraID, "projectID", o.ProjectID)
+	preview, err := (&PreviewOptions{
+		ProjectID:     o.ProjectID,
+		InfraID:       o.InfraID,
+		Version:       o.Version,
+		ChannelGroup:  o.ChannelGroup,
+		OIDCIssuerURL: o.OIDCIssuerURL,
+	}).Run(ctx, cloud, servicesClient, platform.Versions(), platform.WIFConfigTemplates())
+	if err != nil {
+		return err
+	}
+	if access.Format(cmd) != output.FormatText {
+		if err := access.Structured(cmd, preview); err != nil {
+			return err
+		}
+	} else if err := renderPreview(cmd.OutOrStdout(), preview); err != nil {
+		return err
+	}
+	if !preview.Ready {
+		return fmt.Errorf("preview found %d blocking condition(s); no resources were created", len(preview.Blocking))
 	}
 	return nil
 }
