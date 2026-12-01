@@ -14,6 +14,12 @@ import (
 	"github.com/spf13/cobra"
 )
 
+// oidcResolver resolves the OIDC issuer for the region selected by the
+// effective configuration.
+type oidcResolver interface {
+	Region(context.Context, *config.Config) (discovery.RegionInfo, error)
+}
+
 type CreateOptions struct {
 	ProjectID           string
 	InfraID             string
@@ -38,9 +44,13 @@ type WorkloadIdentityConfig struct {
 }
 
 // NewCreateCommand returns the "iam create" command. Unless the caller passes a
-// complete --oidc-issuer-url or an --oidc-jwks-file, the OIDC issuer is derived
-// from effective: discovered from --env/--region, or an explicit endpoint.
+// complete --oidc-issuer-url or an --oidc-jwks-file, the OIDC issuer is taken
+// from an explicit OIDC endpoint or discovered from --env/--region.
 func NewCreateCommand(effective *config.Config) *cobra.Command {
+	return newCreateCommand(effective, discovery.NewResolver())
+}
+
+func newCreateCommand(effective *config.Config, resolver oidcResolver) *cobra.Command {
 	opts := &CreateOptions{}
 
 	cmd := &cobra.Command{
@@ -64,19 +74,12 @@ All operations are idempotent and safe to run multiple times.`,
 			opts.InfraID = args[0]
 			opts.ProjectID, _ = cmd.Flags().GetString("project")
 
-			// Derive the issuer URL from the OIDC endpoint only when the caller
-			// hasn't supplied a complete issuer URL or a JWKS file. The endpoint is
-			// discovered from --env/--region, or taken from an explicit flag,
-			// environment variable, or config value.
-			if opts.OIDCIssuerURL == "" && opts.ClusterOIDCJWKSFile == "" {
-				info, err := discovery.NewResolver().Region(cmd.Context(), effective)
-				if err != nil {
-					return err
-				}
-				if info.OIDCIssuer == "" {
-					return discovery.EndpointRequiredError(discovery.KindOIDC, effective.Environment)
-				}
-				opts.OIDCIssuerURL = fmt.Sprintf("%s/%s", strings.TrimRight(info.OIDCIssuer, "/"), opts.InfraID)
+			// Derive the issuer URL only when the caller hasn't supplied a
+			// complete issuer URL or a JWKS file. An explicit OIDC endpoint is
+			// sufficient; IAM never needs the platform API endpoint, so do not
+			// trigger discovery (or fail on a discovery outage) for it.
+			if err := opts.resolveOIDCIssuerURL(cmd.Context(), effective, resolver); err != nil {
+				return err
 			}
 
 			return opts.ValidateInputs()
@@ -93,6 +96,30 @@ All operations are idempotent and safe to run multiple times.`,
 	cmd.Flags().BoolVar(&opts.EnableIngress, "enable-ingress", false, "Also create the optional ingress-operator service account, needed to enable the cluster Ingress capability")
 
 	return cmd
+}
+
+// resolveOIDCIssuerURL fills OIDCIssuerURL from an explicit OIDC endpoint or,
+// when none is configured, from regional endpoint discovery. It is a no-op when
+// the caller already supplied a complete issuer URL or a JWKS file.
+func (o *CreateOptions) resolveOIDCIssuerURL(ctx context.Context, effective *config.Config, resolver oidcResolver) error {
+	if o.OIDCIssuerURL != "" || o.ClusterOIDCJWKSFile != "" {
+		return nil
+	}
+
+	issuerEndpoint := effective.OIDCEndpoint
+	if issuerEndpoint == "" {
+		info, err := resolver.Region(ctx, effective)
+		if err != nil {
+			return err
+		}
+		issuerEndpoint = info.OIDCIssuer
+	}
+	if issuerEndpoint == "" {
+		return discovery.EndpointRequiredError(discovery.KindOIDC, effective.Environment)
+	}
+
+	o.OIDCIssuerURL = fmt.Sprintf("%s/%s", strings.TrimRight(issuerEndpoint, "/"), o.InfraID)
+	return nil
 }
 
 func (o *CreateOptions) ValidateInputs() error {
