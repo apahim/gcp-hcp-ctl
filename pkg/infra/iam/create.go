@@ -11,6 +11,7 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/config"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/discovery"
+	gcpservices "github.com/openshift-online/gcp-hcp-ctl/pkg/gcp/services"
 	"github.com/spf13/cobra"
 )
 
@@ -143,6 +144,10 @@ func (o *CreateOptions) ValidateInputs() error {
 }
 
 func (o *CreateOptions) Run(ctx context.Context, logger logr.Logger) error {
+	if err := gcpservices.CheckEnabled(ctx, o.ProjectID, logger); err != nil {
+		return err
+	}
+
 	results, err := o.CreateIAM(ctx, logger)
 	if err != nil {
 		return err
@@ -150,6 +155,10 @@ func (o *CreateOptions) Run(ctx context.Context, logger logr.Logger) error {
 	return o.writeOutput(results, logger)
 }
 
+// CreateIAM provisions the WIF pool, OIDC provider, and service accounts.
+// It does not itself verify that the required Google Cloud services are
+// enabled in the project; the iam create command checks this before calling,
+// and programmatic callers must do the same (see gcpservices.CheckEnabled).
 func (o *CreateOptions) CreateIAM(ctx context.Context, logger logr.Logger) (*CreateOutput, error) {
 	iamManager, err := NewManager(ctx, o.ProjectID, o.InfraID, o.ClusterOIDCJWKSFile, logger)
 	if err != nil {

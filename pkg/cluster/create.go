@@ -16,6 +16,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/discovery"
+	gcpservices "github.com/openshift-online/gcp-hcp-ctl/pkg/gcp/services"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/infra/iam"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/infra/network"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/platformapi"
@@ -346,6 +347,12 @@ func buildPayloadWithInfraSetup(ctx context.Context, w io.Writer, opts buildPayl
 		return nil, fmt.Errorf("--project is required with --setup-infra (or set GCPHCPCTL_PROJECT or project in config)")
 	}
 	logger := logr.FromSlogHandler(slog.NewTextHandler(w, &slog.HandlerOptions{Level: slog.LevelInfo}))
+
+	// One preflight covers both setup steps below; the exported Create* methods
+	// do not re-check (see their doc comments).
+	if err := gcpservices.CheckEnabled(ctx, opts.projectID, logger); err != nil {
+		return nil, err
+	}
 
 	fmt.Fprintln(w, ">>> Step 1: Setup IAM infrastructure")
 	iamOpts := iamCreateOptions(opts)

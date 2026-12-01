@@ -9,6 +9,7 @@ import (
 	"os"
 
 	"github.com/go-logr/logr"
+	gcpservices "github.com/openshift-online/gcp-hcp-ctl/pkg/gcp/services"
 	"github.com/spf13/cobra"
 )
 
@@ -112,6 +113,10 @@ func (o *CreateOptions) applyDefaults() {
 }
 
 func (o *CreateOptions) Run(ctx context.Context, logger logr.Logger) error {
+	if err := gcpservices.CheckEnabled(ctx, o.ProjectID, logger); err != nil {
+		return err
+	}
+
 	result, err := o.CreateNetwork(ctx, logger)
 	if err != nil {
 		return err
@@ -125,6 +130,10 @@ func (o *CreateOptions) Run(ctx context.Context, logger logr.Logger) error {
 	return nil
 }
 
+// CreateNetwork provisions the VPC network, subnet, and firewall rule. It
+// does not itself verify that the required Google Cloud services are enabled
+// in the project; the network create command checks this before calling, and
+// programmatic callers must do the same (see gcpservices.CheckEnabled).
 func (o *CreateOptions) CreateNetwork(ctx context.Context, logger logr.Logger) (*CreateOutput, error) {
 	logger.Info("Creating GCP network infrastructure",
 		"projectID", o.ProjectID, "region", o.Region, "infraID", o.InfraID)
