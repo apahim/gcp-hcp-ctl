@@ -28,6 +28,10 @@ spec:
     value: .
   - name: build-source-image
     value: "true"
+  - name: hermetic
+    value: "true"
+  - name: prefetch-input
+    value: '{"type":"gomod","path":"."}'
   - name: build-args
     value:
     - 'APP_VERSION={{target_branch}}'
