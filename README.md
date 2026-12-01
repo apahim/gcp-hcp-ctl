@@ -31,7 +31,7 @@ Create, inspect, list, delete, and log in to clusters via the platform API serve
 ```bash
 # Step 1: Create network and IAM resources (customize as needed)
 gcphcpctl network create my-infra-id --project my-project --output-file network-output.json
-gcphcpctl iam create my-infra-id --version 5.1.0-ec.3 \
+gcphcpctl iam create my-infra-id --version 5.0.14 \
   --project my-project --output-file receipt.json
 
 # Step 2: Create a cluster using pre-created IAM and network configs
@@ -40,7 +40,7 @@ gcphcpctl iam create my-infra-id --version 5.1.0-ec.3 \
 gcphcpctl cluster create my-cluster \
   --iam-config-file receipt.json \
   --network-config-file network-output.json \
-  --version 5.1.0-ec.3 --channel-group candidate
+  --version 5.0
 
 # Enable the cluster Ingress capability (*.apps DNS, default wildcard certificate)
 # --enable-ingress is what opts in; the receipt always includes the ingress-op
@@ -48,13 +48,13 @@ gcphcpctl cluster create my-cluster \
 gcphcpctl cluster create my-cluster \
   --iam-config-file receipt.json \
   --network-config-file network-output.json \
-  --version 5.1.0-ec.3 --channel-group candidate --enable-ingress
+  --version 5.0 --enable-ingress
 
 # Dry run (show payload without creating)
 gcphcpctl cluster create my-cluster \
   --iam-config-file receipt.json \
   --network-config-file network-output.json \
-  --version 5.1.0-ec.3 --dry-run
+  --version 5.0 --dry-run
 
 # Get a cluster by name or ID
 gcphcpctl cluster get my-cluster
@@ -78,6 +78,23 @@ Cluster commands use the platform API endpoint discovered from `--region` and
 `--env` (or their environment variables or config keys). To override the API
 endpoint, set `--api-endpoint` (hidden from help), `GCPHCPCTL_API_ENDPOINT`, or
 the `api_endpoint` config key.
+
+For customer cluster creation, select a major.minor version such as
+`--version 5.0`. The platform selects and manages the control-plane patch;
+patch-specific versions and prereleases are rejected for production creates.
+`versions list` continues to show exact releases, including patch versions.
+IAM setup still requires an exact release to select its catalog contract; use a
+release in the cluster's intended minor stream, as shown above.
+
+Development and test environments retain exact-version creation when enabled on
+the API server. Select the environment explicitly, including when using endpoint
+overrides, for example:
+
+```bash
+GCPHCPCTL_ENVIRONMENT=integration gcphcpctl cluster create my-test-cluster \
+  --iam-config-file receipt.json --network-config-file network-output.json \
+  --version 5.1.0-ec.3 --channel-group candidate
+```
 
 #### Manual control-plane upgrades
 

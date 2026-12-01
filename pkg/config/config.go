@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -17,6 +18,17 @@ import (
 // never as the flag's default value: a non-empty pflag default would always win
 // the merge and mask the environment variable and the config file.
 const DefaultEnvironment = "production"
+
+// IsProductionEnvironment recognizes production aliases and the default when
+// endpoint overrides leave the environment unset.
+func IsProductionEnvironment(environment string) bool {
+	switch strings.ToLower(strings.TrimSpace(environment)) {
+	case "", "production", "prod", "prd":
+		return true
+	default:
+		return false
+	}
+}
 
 // Config holds CLI settings from a source or the resolved effective values.
 // omitempty keeps unset fields out of marshaled output (e.g. `gcphcpctl config`);
