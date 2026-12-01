@@ -377,9 +377,10 @@ errors gracefully.
 
 The control-plane-operator (CPO) owns and creates the worker firewall rule
 `<infra-id>-internal-cluster`. This CLI supports OpenShift 5.0 and later, where
-CPO's firewall code is always present, so `network create` never creates the
-rule. `network destroy` removes it, plus the legacy `<infra-id>-allow-kubelet`
-rule created by older CLI versions, before deleting the VPC.
+CPO's firewall code is always present, so the CLI neither creates nor deletes
+the rule. `network destroy` does not remove firewall rules; delete any remaining
+`<infra-id>-internal-cluster` or legacy `<infra-id>-allow-kubelet` rule
+manually before destroying the VPC.
 
 #### Prerequisites and teardown
 
@@ -389,11 +390,12 @@ rule created by older CLI versions, before deleting the VPC.
   `GCPFirewallRulesReady` condition reports a permission failure indefinitely.
   This includes existing 5.0 clusters once they upgrade to a payload that
   carries the backport.
-* Delete the HostedCluster before `network destroy`. Destroy removes both
-  `<infra-id>-internal-cluster` and the legacy `<infra-id>-allow-kubelet` rule
-  before the VPC, because GCP refuses to delete a network that a firewall rule
-  still references. Removing the rule while CPO is still reconciling can leave
-  the HostedCluster degraded.
+* Delete the HostedCluster before `network destroy` so CPO tears down its rule,
+  then delete any remaining `<infra-id>-internal-cluster` or legacy
+  `<infra-id>-allow-kubelet` rule manually. This CLI does not delete firewall
+  rules, and GCP refuses to delete a network that a firewall rule still
+  references. Removing the rule while CPO is still reconciling can leave the
+  HostedCluster degraded.
 
 ### Operational Debugging (`ops`)
 

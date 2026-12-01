@@ -53,9 +53,9 @@ func NewCreateCommand() *cobra.Command {
   - Cloud NAT
 
 The worker firewall rule (<infra-id>-internal-cluster) is owned and created by
-the control-plane-operator; this command does not create it. network destroy
-removes it, plus the legacy <infra-id>-allow-kubelet rule, before deleting the
-VPC network.
+the control-plane-operator; this command neither creates nor deletes it. Delete
+any remaining rule before network destroy, because GCP refuses to delete the VPC
+network while a firewall rule still references it.
 
 All operations are idempotent and safe to run multiple times.`,
 		Args:         cobra.ExactArgs(1),

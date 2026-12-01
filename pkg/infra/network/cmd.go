@@ -16,9 +16,9 @@ func NewNetworkCmd() *cobra.Command {
 VPC networks, subnets, Cloud Routers, and Cloud NAT.
 
 The worker firewall rule (<infra-id>-internal-cluster) is owned and created by
-the control-plane-operator. This CLI never creates it; network destroy removes
-it, plus the legacy <infra-id>-allow-kubelet rule, before deleting the VPC
-network, which GCP refuses to delete while a rule still references it.`,
+the control-plane-operator. This CLI neither creates nor deletes it. Delete any
+remaining rule before network destroy, because GCP refuses to delete a VPC
+network while a firewall rule still references it.`,
 		// Cobra does not chain PersistentPreRunE from parent commands;
 		// manually invoke the parent's hook to ensure config loading runs.
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {

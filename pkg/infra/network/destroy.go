@@ -29,14 +29,12 @@ func NewDestroyCommand() *cobra.Command {
   1. Cloud NAT (removed from router)
   2. Cloud Router
   3. Subnet
-  4. Worker firewall rules: <infra-id>-internal-cluster and the legacy
-     <infra-id>-allow-kubelet
-  5. VPC network
+  4. VPC network
 
-Both firewall rules are removed before the VPC network, which GCP refuses to
-delete while a rule still references it. Delete the HostedCluster first so the
-control-plane-operator has released the managed rule before the network is torn
-down.
+Firewall rules are not deleted by this command. Delete the HostedCluster first
+so the control-plane-operator removes its rule, and delete any remaining
+<infra-id>-internal-cluster or legacy <infra-id>-allow-kubelet rule manually:
+GCP refuses to delete a VPC network while a firewall rule still references it.
 
 All delete operations tolerate not-found errors (idempotent).`,
 		Args:         cobra.ExactArgs(1),
@@ -119,10 +117,6 @@ func (o *DestroyOptions) DestroyNetwork(ctx context.Context, logger logr.Logger)
 		return fmt.Errorf("failed to delete subnet: %w", err)
 	}
 
-	if err := mgr.DeleteFirewallRule(ctx); err != nil {
-		return fmt.Errorf("failed to delete firewall rule: %w", err)
-	}
-
 	if err := mgr.DeleteNetwork(ctx); err != nil {
 		return fmt.Errorf("failed to delete VPC network: %w", err)
 	}
@@ -135,8 +129,9 @@ func confirmDestroy(infraID, projectID, region string) (bool, error) {
 	fmt.Fprintf(os.Stderr, "  - Cloud NAT\n")
 	fmt.Fprintf(os.Stderr, "  - Cloud Router\n")
 	fmt.Fprintf(os.Stderr, "  - Subnet\n")
-	fmt.Fprintf(os.Stderr, "  - Firewall rules (%s-internal-cluster, legacy %s-allow-kubelet)\n", infraID, infraID)
 	fmt.Fprintf(os.Stderr, "  - VPC network\n")
+	fmt.Fprintf(os.Stderr, "\nFirewall rules are not deleted. Remove any remaining rule first, or GCP will\n")
+	fmt.Fprintf(os.Stderr, "refuse to delete the VPC network.\n")
 	fmt.Fprintf(os.Stderr, "\nAre you sure? [y/N]: ")
 
 	reader := bufio.NewReader(os.Stdin)
