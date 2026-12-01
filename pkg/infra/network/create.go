@@ -9,10 +9,14 @@ import (
 	"os"
 
 	"github.com/go-logr/logr"
+	gcpservices "github.com/openshift-online/gcp-hcp-ctl/pkg/gcp/services"
 	"github.com/spf13/cobra"
 )
 
 const DefaultSubnetCIDR = "10.0.0.0/24"
+
+// requiredServices are the Google Cloud services the network setup depends on.
+var requiredServices = []string{"compute.googleapis.com"}
 
 type CreateOptions struct {
 	ProjectID  string
@@ -153,6 +157,20 @@ func (o *CreateOptions) applyDefaults() {
 	}
 }
 
+// checkRequiredServices fails fast when a required service is disabled,
+// instead of surfacing a confusing 403 from a later API call.
+func checkRequiredServices(ctx context.Context, projectID string, logger logr.Logger) error {
+	client, err := gcpservices.NewClient(ctx, projectID)
+	if err != nil {
+		return fmt.Errorf("failed to create Service Usage client: %w", err)
+	}
+	if err := client.CheckRequired(ctx, requiredServices); err != nil {
+		return fmt.Errorf("prerequisite check failed: %w", err)
+	}
+	logger.Info("Required Google Cloud services are enabled", "projectID", projectID)
+	return nil
+}
+
 func (o *CreateOptions) Run(ctx context.Context, logger logr.Logger) error {
 	result, err := o.CreateNetwork(ctx, logger)
 	if err != nil {
@@ -172,6 +190,10 @@ func (o *CreateOptions) CreateNetwork(ctx context.Context, logger logr.Logger) (
 		"projectID", o.ProjectID, "region", o.Region, "infraID", o.InfraID)
 
 	o.applyDefaults()
+
+	if err := checkRequiredServices(ctx, o.ProjectID, logger); err != nil {
+		return nil, err
+	}
 
 	mgr, err := NewManager(ctx, o.ProjectID, o.InfraID, o.Region, logger)
 	if err != nil {

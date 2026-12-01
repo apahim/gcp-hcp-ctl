@@ -294,6 +294,18 @@ Create and destroy Workload Identity Federation (WIF) infrastructure for
 HyperShift clusters, including WIF pools, OIDC providers, and Google Service
 Accounts with IAM role bindings.
 
+`iam create`, `network create`, and `cluster create --setup-infra` verify up
+front that the Google Cloud services they depend on are enabled in the target
+project, and fail fast with the `gcloud services enable` command to run
+otherwise. Required services: `iamcredentials.googleapis.com` for IAM setup —
+not called by the CLI itself, but by the hosted control plane, which exchanges
+workload identity tokens for service-account credentials; without it node
+pools cannot create GCE instances — and `compute.googleapis.com` for network
+setup. The check itself needs `serviceusage.googleapis.com` and
+`roles/serviceusage.serviceUsageViewer`. `iam.googleapis.com` and
+`cloudresourcemanager.googleapis.com` are not checked: Service Usage reports
+them disabled on projects where both work regardless.
+
 ```bash
 # Create IAM infrastructure for a cluster
 gcphcpctl iam create <infra-id> --oidc-issuer-url https://oidc.example.com/my-cluster
