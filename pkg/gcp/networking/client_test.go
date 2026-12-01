@@ -12,11 +12,11 @@ import (
 
 func TestWrapAuthError(t *testing.T) {
 	tests := []struct {
-		name           string
-		action         string
-		err            error
-		wantContains   string
-		wantUnwrapped  bool
+		name          string
+		action        string
+		err           error
+		wantContains  string
+		wantUnwrapped bool
 	}{
 		{
 			name:          "When credentials are not found it should return guidance to login",
@@ -41,7 +41,7 @@ func TestWrapAuthError(t *testing.T) {
 		},
 		{
 			name:          "When permission is denied via googleapi.Error it should return API enablement guidance",
-			action:        "inserting firewall",
+			action:        "inserting subnet",
 			err:           &googleapi.Error{Code: 403, Message: "forbidden"},
 			wantContains:  "permission denied",
 			wantUnwrapped: true,
@@ -163,4 +163,3 @@ func TestFormatOperationErrors(t *testing.T) {
 		})
 	}
 }
-

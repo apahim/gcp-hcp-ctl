@@ -13,18 +13,12 @@ func NewNetworkCmd() *cobra.Command {
 		Use:   "network",
 		Short: "Manage GCP network infrastructure for HyperShift clusters",
 		Long: `Create and destroy GCP network infrastructure including
-VPC networks, subnets, Cloud Routers, Cloud NAT, and the worker firewall rule.
+VPC networks, subnets, Cloud Routers, and Cloud NAT.
 
-The worker firewall rule (<infra-id>-internal-cluster) is owned by the
-control-plane-operator from OpenShift 5.0.0 GA onwards. Older GA releases (4.x)
-and pre-GA candidates (for example 5.0.0-ec.6) may have no
-control-plane-operator firewall code, so the CLI creates the rule for them in
-the operator's exact desired form - including its ownership marker - so the
-operator adopts it when the cluster upgrades. Pass --version to "network create"
-to select this behaviour; without it the rule is created.
-
-network destroy removes both the managed rule and the legacy
-<infra-id>-allow-kubelet rule before deleting the VPC network.`,
+The worker firewall rule (<infra-id>-internal-cluster) is owned and created by
+the control-plane-operator. This CLI neither creates nor deletes it. Delete any
+remaining rule before network destroy, because GCP refuses to delete a VPC
+network while a firewall rule still references it.`,
 		// Cobra does not chain PersistentPreRunE from parent commands;
 		// manually invoke the parent's hook to ensure config loading runs.
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {

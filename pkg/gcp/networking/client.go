@@ -1,6 +1,5 @@
 // Package networking provides a client for managing GCP network resources
-// including VPC networks, subnets, routers (including NAT configuration),
-// and firewall rules.
+// including VPC networks, subnets, and routers (including NAT configuration).
 package networking
 
 import (
@@ -164,34 +163,6 @@ func (c *Client) DeleteRouter(ctx context.Context, name string) error {
 		return wrapAuthError("deleting router", err)
 	}
 	return c.waitRegionOperation(ctx, op.Name)
-}
-
-// ============================================================================
-// Firewalls
-// ============================================================================
-
-func (c *Client) InsertFirewall(ctx context.Context, firewall *compute.Firewall) error {
-	op, err := c.service.Firewalls.Insert(c.projectID, firewall).Context(ctx).Do()
-	if err != nil {
-		return wrapAuthError("inserting firewall", err)
-	}
-	return c.waitGlobalOperation(ctx, op.Name)
-}
-
-func (c *Client) GetFirewall(ctx context.Context, name string) (*compute.Firewall, error) {
-	fw, err := c.service.Firewalls.Get(c.projectID, name).Context(ctx).Do()
-	if err != nil {
-		return nil, wrapAuthError("getting firewall", err)
-	}
-	return fw, nil
-}
-
-func (c *Client) DeleteFirewall(ctx context.Context, name string) error {
-	op, err := c.service.Firewalls.Delete(c.projectID, name).Context(ctx).Do()
-	if err != nil {
-		return wrapAuthError("deleting firewall", err)
-	}
-	return c.waitGlobalOperation(ctx, op.Name)
 }
 
 // ============================================================================
