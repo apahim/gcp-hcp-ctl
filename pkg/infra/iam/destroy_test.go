@@ -97,11 +97,6 @@ func TestNewCreateCommand(t *testing.T) {
 		t.Errorf("expected Use to be %q, got %q", "create <infra-id>", cmd.Use)
 	}
 
-	jwksFlag := cmd.Flag("oidc-jwks-file")
-	if jwksFlag == nil {
-		t.Error("expected oidc-jwks-file flag to be defined")
-	}
-
 	issuerFlag := cmd.Flag("oidc-issuer-url")
 	if issuerFlag == nil {
 		t.Error("expected oidc-issuer-url flag to be defined")
@@ -112,12 +107,27 @@ func TestNewCreateCommand(t *testing.T) {
 		t.Error("expected output-file flag to be defined")
 	}
 
-	enableIngressFlag := cmd.Flag("enable-ingress")
-	if enableIngressFlag == nil {
-		t.Fatal("expected enable-ingress flag to be defined")
+	versionFlag := cmd.Flag("version")
+	if versionFlag == nil {
+		t.Fatal("expected version flag to be defined")
 	}
-	if enableIngressFlag.DefValue != "false" {
-		t.Errorf("expected enable-ingress to default to false, got %q", enableIngressFlag.DefValue)
+	if versionFlag.Usage == "" {
+		t.Error("expected version flag to document its purpose")
+	}
+
+	channelGroupFlag := cmd.Flag("channel-group")
+	if channelGroupFlag == nil {
+		t.Error("expected channel-group flag to be defined")
+	}
+	if channelGroupFlag.DefValue != "stable" {
+		t.Errorf("expected channel-group to default to stable, got %q", channelGroupFlag.DefValue)
+	}
+
+	// The legacy embedded-bindings flow is gone from the CLI.
+	for _, removed := range []string{"oidc-jwks-file", "enable-ingress", "dry-run"} {
+		if cmd.Flag(removed) != nil {
+			t.Errorf("expected %s flag to be removed", removed)
+		}
 	}
 }
 

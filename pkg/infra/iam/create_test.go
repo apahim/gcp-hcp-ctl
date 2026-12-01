@@ -19,93 +19,46 @@ func TestValidateInputs(t *testing.T) {
 	tests := []struct {
 		name          string
 		opts          *CreateOptions
-		setupJWKSFile bool
-		jwksContent   string
 		expectedError string
 	}{
 		{
 			name: "When all required fields are provided it should pass validation",
 			opts: &CreateOptions{
-				InfraID:   "test-infra-id",
-				ProjectID: "test-project-id",
+				InfraID:       "test-infra-id",
+				ProjectID:     "test-project-id",
+				OIDCIssuerURL: "https://oidc.example.com/my-cluster",
 			},
-			setupJWKSFile: true,
-			jwksContent:   `{"keys": [{"kty": "RSA", "use": "sig", "kid": "test-key"}]}`,
 		},
 		{
 			name: "When infra-id is missing it should return error",
 			opts: &CreateOptions{
-				InfraID:   "",
-				ProjectID: "test-project-id",
+				InfraID:       "",
+				ProjectID:     "test-project-id",
+				OIDCIssuerURL: "https://oidc.example.com/my-cluster",
 			},
-			setupJWKSFile: true,
-			jwksContent:   `{"keys": [{"kty": "RSA"}]}`,
 			expectedError: "infra-id is required",
 		},
 		{
 			name: "When project is missing it should return error",
 			opts: &CreateOptions{
-				InfraID:   "test-infra-id",
-				ProjectID: "",
+				InfraID:       "test-infra-id",
+				ProjectID:     "",
+				OIDCIssuerURL: "https://oidc.example.com/my-cluster",
 			},
-			setupJWKSFile: true,
-			jwksContent:   `{"keys": [{"kty": "RSA"}]}`,
 			expectedError: "project is required",
 		},
 		{
-			name: "When neither oidc-jwks-file nor oidc-issuer-url is provided it should return error",
+			name: "When oidc-issuer-url is not provided it should return error",
 			opts: &CreateOptions{
-				InfraID:             "test-infra-id",
-				ProjectID:           "test-project-id",
-				ClusterOIDCJWKSFile: "",
-				OIDCIssuerURL:       "",
+				InfraID:   "test-infra-id",
+				ProjectID: "test-project-id",
 			},
-			setupJWKSFile: false,
-			expectedError: "at least one of --oidc-jwks-file or --oidc-issuer-url is required",
-		},
-		{
-			name: "When only oidc-issuer-url is provided it should pass validation",
-			opts: &CreateOptions{
-				InfraID:       "test-infra-id",
-				ProjectID:     "test-project-id",
-				OIDCIssuerURL: "https://oidc.example.com/my-cluster",
-			},
-			setupJWKSFile: false,
-		},
-		{
-			name: "When JWKS validation fails it should return error",
-			opts: &CreateOptions{
-				InfraID:             "test-infra-id",
-				ProjectID:           "test-project-id",
-				ClusterOIDCJWKSFile: "non-existent-file",
-			},
-			setupJWKSFile: false,
-			expectedError: "invalid JWKS file",
-		},
-		{
-			name: "When both oidc-jwks-file and oidc-issuer-url are provided it should pass validation",
-			opts: &CreateOptions{
-				InfraID:       "test-infra-id",
-				ProjectID:     "test-project-id",
-				OIDCIssuerURL: "https://custom-oidc.example.com",
-			},
-			setupJWKSFile: true,
-			jwksContent:   `{"keys": [{"kty": "RSA", "use": "sig", "kid": "test-key"}]}`,
+			expectedError: "--oidc-issuer-url is required",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			tmpDir := t.TempDir()
-
-			if tt.setupJWKSFile {
-				jwksFile := filepath.Join(tmpDir, "jwks.json")
-				if err := os.WriteFile(jwksFile, []byte(tt.jwksContent), 0644); err != nil {
-					t.Fatalf("failed to create test JWKS file: %v", err)
-				}
-				tt.opts.ClusterOIDCJWKSFile = jwksFile
-			}
-
 			err := tt.opts.ValidateInputs()
 
 			if tt.expectedError != "" {

@@ -601,11 +601,9 @@ func TestValidateCatalogFlow(t *testing.T) {
 		opts          *CreateOptions
 		expectedError string
 	}{
-		{name: "When version and dry-run are set it should pass", opts: &CreateOptions{Version: "5.0.2", DryRun: true, ChannelGroup: "stable"}},
-		{name: "When dry-run is used without version it should error", opts: &CreateOptions{DryRun: true}, expectedError: "--dry-run requires --version"},
-		{name: "When version is used without dry-run it should error", opts: &CreateOptions{Version: "5.0.2", ChannelGroup: "stable"}, expectedError: "--version currently requires --dry-run"},
-		{name: "When jwks is used with version it should error", opts: &CreateOptions{Version: "5.0.2", DryRun: true, ClusterOIDCJWKSFile: "jwks.json"}, expectedError: "--oidc-jwks-file is not supported with --version"},
-		{name: "When enable-ingress is used with version it should error", opts: &CreateOptions{Version: "5.0.2", DryRun: true, EnableIngress: true}, expectedError: "--enable-ingress is not supported with --version"},
+		{name: "When version is set it should pass", opts: &CreateOptions{Version: "5.0.2", ChannelGroup: "stable"}},
+		{name: "When version is missing it should error", opts: &CreateOptions{}, expectedError: "--version is required"},
+		{name: "When channel group is empty it should error", opts: &CreateOptions{Version: "5.0.2"}, expectedError: "--channel-group is required"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := tc.opts.validateCatalogFlow()
@@ -646,8 +644,8 @@ func TestRenderPreview(t *testing.T) {
 		"Required Google Cloud services: enabled",
 		"Warnings (1):",
 		"TESTING custom-role support",
-		"Preview: READY",
-		"Zero-write preview: no journal or cloud resource was created.",
+		"Preflight: READY",
+		"Nothing has been created yet.",
 	} {
 		if !strings.Contains(rendered, want) {
 			t.Errorf("missing %q in:\n%s", want, rendered)

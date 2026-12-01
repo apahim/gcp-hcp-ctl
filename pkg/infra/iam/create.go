@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 
 	"github.com/go-logr/logr"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/auth"
@@ -35,7 +37,6 @@ type CreateOptions struct {
 	EnableIngress       bool
 	Version             string
 	ChannelGroup        string
-	DryRun              bool
 }
 
 type CreateOutput struct {
@@ -52,9 +53,9 @@ type WorkloadIdentityConfig struct {
 	Audience   string `json:"audience"`
 }
 
-// NewCreateCommand returns the "iam create" command. Unless the caller passes a
-// complete --oidc-issuer-url or an --oidc-jwks-file, the OIDC issuer is taken
-// from an explicit OIDC endpoint or discovered from --env/--region.
+// NewCreateCommand returns the "iam create" command. The issuer is taken from
+// an explicit OIDC endpoint or discovered from --env/--region unless
+// --oidc-issuer-url supplies the complete URL.
 func NewCreateCommand(effective *config.Config) *cobra.Command {
 	return newCreateCommand(effective, discovery.NewResolver())
 }
@@ -65,34 +66,38 @@ func newCreateCommand(effective *config.Config, resolver oidcResolver) *cobra.Co
 	cmd := &cobra.Command{
 		Use:   "create <infra-id>",
 		Short: "Create GCP IAM infrastructure for a HyperShift cluster",
-		Long: `Create Workload Identity Federation (WIF) infrastructure including:
-  - Workload Identity Pool
-  - OIDC Provider
-  - 6 Google Service Accounts with IAM roles and WIF bindings
+		Long: `Create Workload Identity Federation (WIF) infrastructure from the
+IAM contract of a release:
 
-With --enable-ingress, the optional ingress-operator Google Service Account is
-created as well and its email is added to the output under
-serviceAccounts.ingress-op. Passing that output to
-'gcphcpctl cluster create --iam-config-file' enables the cluster Ingress
-capability.
+  - Workload Identity Pool and OIDC Provider
+  - Component Google Service Accounts with custom roles and WIF bindings
 
-All operations are idempotent and safe to run multiple times.`,
+The --version release's catalog contract is resolved, planned and
+preflighted against the project; blocking findings (collisions, tombstones,
+ungrantable permissions, missing worker service account) stop the run before
+anything is created. The run converges: existing resources with the planned
+content are adopted, absent ones are created, and re-running after a partial
+failure completes the remainder.
+
+A receipt is written on every exit path (default: stdout; --output-file to
+keep it). Pass it to 'gcphcpctl cluster create --iam-config-file'. Only a
+complete receipt may be wired into a cluster.`,
 		Args:         cobra.ExactArgs(1),
 		SilenceUsage: true,
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			opts.InfraID = args[0]
 			opts.ProjectID, _ = cmd.Flags().GetString("project")
 
-			// Reject ambiguous or unsupported flag combinations before any
-			// discovery or network work.
+			// Reject unsupported flag combinations before any discovery or
+			// network work.
 			if err := opts.validateCatalogFlow(); err != nil {
 				return err
 			}
 
 			// Derive the issuer URL only when the caller hasn't supplied a
-			// complete issuer URL or a JWKS file. An explicit OIDC endpoint is
-			// sufficient; IAM never needs the platform API endpoint, so do not
-			// trigger discovery (or fail on a discovery outage) for it.
+			// complete issuer URL. An explicit OIDC endpoint is sufficient;
+			// IAM never needs the platform API endpoint, so do not trigger
+			// discovery (or fail on a discovery outage) for it.
 			if err := opts.resolveOIDCIssuerURL(cmd.Context(), effective, resolver); err != nil {
 				return err
 			}
@@ -101,20 +106,17 @@ All operations are idempotent and safe to run multiple times.`,
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			logger := logr.FromSlogHandler(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
-			if opts.Version != "" {
-				return opts.runPreview(cmd, effective, resolver, logger)
-			}
-			return opts.Run(cmd.Context(), logger)
+			return opts.runCreate(cmd, effective, resolver, logger)
 		},
 	}
 
-	cmd.Flags().StringVar(&opts.ClusterOIDCJWKSFile, "oidc-jwks-file", "", "Path to a local JSON file containing OIDC provider's public key in JWKS format")
-	cmd.Flags().StringVar(&opts.OutputFile, "output-file", "", "Path to output JSON file with GSA details (default: stdout)")
+	cmd.Flags().StringVar(&opts.OutputFile, "output-file", "", "Path to write the JSON receipt to (default: stdout)")
 	cmd.Flags().StringVar(&opts.OIDCIssuerURL, "oidc-issuer-url", "", "OIDC issuer URL for WIF provider (defaults to the discovered OIDC endpoint + /{infra-id})")
-	cmd.Flags().BoolVar(&opts.EnableIngress, "enable-ingress", false, "Also create the optional ingress-operator service account, needed to enable the cluster Ingress capability")
-	cmd.Flags().StringVar(&opts.Version, "version", "", "Exact release version whose catalog IAM contract to plan against (catalog-driven flow)")
-	cmd.Flags().StringVar(&opts.ChannelGroup, "channel-group", "stable", "Channel group the release must belong to (catalog-driven flow)")
-	cmd.Flags().BoolVar(&opts.DryRun, "dry-run", false, "Zero-write preview: resolve, plan and preflight without creating a journal or any cloud resource (requires --version)")
+	cmd.Flags().StringVar(&opts.Version, "version", "", "Exact release version whose catalog IAM contract to create (required)")
+	cmd.Flags().StringVar(&opts.ChannelGroup, "channel-group", "stable", "Channel group the release must belong to")
+	if err := cmd.MarkFlagRequired("version"); err != nil {
+		panic(err)
+	}
 
 	return cmd
 }
@@ -143,26 +145,16 @@ func (o *CreateOptions) resolveOIDCIssuerURL(ctx context.Context, effective *con
 	return nil
 }
 
-// validateCatalogFlow rejects flag combinations that are ambiguous or
-// unsupported in the catalog-driven flow.
+// validateCatalogFlow rejects unsupported flag combinations before any
+// discovery or network work. The CLI is catalog-driven only; the legacy
+// embedded-bindings flow was removed (the programmatic engine survives for
+// `cluster create --setup-infra` until it is rewired).
 func (o *CreateOptions) validateCatalogFlow() error {
 	if o.Version == "" {
-		if o.DryRun {
-			return fmt.Errorf("--dry-run requires --version: the legacy flow has no preview")
-		}
-		return nil
-	}
-	if !o.DryRun {
-		return fmt.Errorf("--version currently requires --dry-run: the confirmed create (with its ownership journal) is not implemented yet")
-	}
-	if o.ClusterOIDCJWKSFile != "" {
-		return fmt.Errorf("--oidc-jwks-file is not supported with --version: the catalog-driven flow rejects inline JWKS, use --oidc-issuer-url")
-	}
-	if o.EnableIngress {
-		return fmt.Errorf("--enable-ingress is not supported with --version: the ingress component is contract-required in the catalog-driven flow")
+		return fmt.Errorf("--version is required: iam create is catalog-driven; pass the release version whose IAM contract to create")
 	}
 	if o.ChannelGroup == "" {
-		return fmt.Errorf("--channel-group is required with --version")
+		return fmt.Errorf("--channel-group is required")
 	}
 	return nil
 }
@@ -174,16 +166,9 @@ func (o *CreateOptions) ValidateInputs() error {
 	if o.ProjectID == "" {
 		return fmt.Errorf("project is required")
 	}
-	if o.ClusterOIDCJWKSFile == "" && o.OIDCIssuerURL == "" {
-		return fmt.Errorf("at least one of --oidc-jwks-file or --oidc-issuer-url is required")
+	if o.OIDCIssuerURL == "" {
+		return fmt.Errorf("--oidc-issuer-url is required when no OIDC endpoint is configured or discoverable via --env/--region")
 	}
-
-	if o.ClusterOIDCJWKSFile != "" {
-		if err := o.ValidateJWKSFile(); err != nil {
-			return fmt.Errorf("invalid JWKS file: %w", err)
-		}
-	}
-
 	return nil
 }
 
@@ -277,13 +262,15 @@ func (o *CreateOptions) writeOutput(results *CreateOutput, logger logr.Logger) e
 	return nil
 }
 
-// runPreview executes the zero-write preview path of iam create: resolve the
-// contract from the catalog, read current cloud state, plan, preflight and
-// report. It never writes; blocking findings exit non-zero after the preview
-// is printed.
-func (o *CreateOptions) runPreview(cmd *cobra.Command, effective *config.Config, resolver oidcResolver, logger logr.Logger) error {
+// runCreate executes the catalog-driven create: resolve the contract, read
+// current cloud state, preflight, then converge the plan onto the project.
+// A receipt is emitted on every exit path — blocked when preflight refused
+// (nothing was created), partial when the run stopped mid-way, complete on
+// success. Interrupts (SIGINT/SIGTERM) flush a partial receipt before
+// exiting, so a well-formed JSON document is always produced.
+func (o *CreateOptions) runCreate(cmd *cobra.Command, effective *config.Config, resolver oidcResolver, logger logr.Logger) error {
 	ctx := cmd.Context()
-	// The preview needs the platform API for catalog resolution. An explicit
+	// The create needs the platform API for catalog resolution. An explicit
 	// endpoint wins; otherwise regional discovery provides it. This is
 	// separate from the issuer resolution in PreRunE, which never triggers
 	// platform API discovery.
@@ -314,7 +301,7 @@ func (o *CreateOptions) runPreview(cmd *cobra.Command, effective *config.Config,
 	if err != nil {
 		return err
 	}
-	logger.Info("Running zero-write preview", "version", o.Version, "channelGroup", o.ChannelGroup, "infraID", o.InfraID, "projectID", o.ProjectID)
+	logger.Info("Planning installation IAM", "version", o.Version, "channelGroup", o.ChannelGroup, "infraID", o.InfraID, "projectID", o.ProjectID)
 	preview, err := (&PreviewOptions{
 		ProjectID:     o.ProjectID,
 		InfraID:       o.InfraID,
@@ -325,17 +312,86 @@ func (o *CreateOptions) runPreview(cmd *cobra.Command, effective *config.Config,
 	if err != nil {
 		return err
 	}
-	if access.Format(cmd) != output.FormatText {
-		if err := access.Structured(cmd, preview); err != nil {
+	receipt := newReceipt(preview)
+	flush := func(status string) {
+		receipt.flush(status, func(rc *Receipt) error { return o.writeReceipt(cmd, rc) }, logger)
+	}
+	interrupted := make(chan os.Signal, 1)
+	signal.Notify(interrupted, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(interrupted)
+	go func() {
+		if _, ok := <-interrupted; !ok {
+			return
+		}
+		logger.Info("Interrupted; flushing partial receipt")
+		receipt.mu.Lock()
+		if receipt.Status == "" || receipt.pendingLocked() {
+			receipt.Status = ReceiptPartial
+		}
+		receipt.mu.Unlock()
+		flush("")
+		os.Exit(130)
+	}()
+
+	// Preflight refused the plan: report and stop before any write.
+	if !preview.Ready {
+		if access.Format(cmd) == output.FormatText {
+			if err := renderPreview(cmd.ErrOrStderr(), preview); err != nil {
+				return err
+			}
+		}
+		flush(ReceiptBlocked)
+		return fmt.Errorf("preflight found %d blocking condition(s); nothing was created", len(preview.Blocking))
+	}
+
+	// Show the operator what is about to happen, then converge. Human-readable
+	// progress goes to stderr; stdout stays clean for the receipt JSON.
+	if access.Format(cmd) == output.FormatText {
+		if err := renderPreview(cmd.ErrOrStderr(), preview); err != nil {
 			return err
 		}
-	} else if err := renderPreview(cmd.OutOrStdout(), preview); err != nil {
+	}
+	logger.Info("Preflight clean, creating installation resources")
+	if err := apply(ctx, preview, cloud, receipt, logger); err != nil {
+		flush(ReceiptPartial)
 		return err
 	}
-	if !preview.Ready {
-		return fmt.Errorf("preview found %d blocking condition(s); no resources were created", len(preview.Blocking))
+	created, preexisting := 0, 0
+	for _, resource := range receipt.Resources {
+		if resource.State == ReceiptCreated {
+			created++
+		} else {
+			preexisting++
+		}
 	}
+	logger.Info("Installation IAM converged", "created", created, "preexisting", preexisting, "fingerprint", preview.Fingerprint)
+	flush(ReceiptComplete)
 	return nil
+}
+
+// writeReceipt writes the receipt JSON to --output-file or stdout. In
+// structured output modes (-o json/yaml) without --output-file the receipt
+// goes through the structured writer. The caller must hold the receipt lock.
+func (o *CreateOptions) writeReceipt(cmd *cobra.Command, receipt *Receipt) error {
+	if o.OutputFile != "" {
+		data, err := json.MarshalIndent(receipt, "", "  ")
+		if err != nil {
+			return fmt.Errorf("failed to serialize receipt: %w", err)
+		}
+		if err := os.WriteFile(o.OutputFile, data, 0o600); err != nil {
+			return fmt.Errorf("cannot write receipt file: %w", err)
+		}
+		return nil
+	}
+	if access.Format(cmd) != output.FormatText {
+		return access.Structured(cmd, receipt)
+	}
+	data, err := json.MarshalIndent(receipt, "", "  ")
+	if err != nil {
+		return fmt.Errorf("failed to serialize receipt: %w", err)
+	}
+	_, err = cmd.OutOrStdout().Write(data)
+	return err
 }
 
 func (o *CreateOptions) ValidateJWKSFile() error {

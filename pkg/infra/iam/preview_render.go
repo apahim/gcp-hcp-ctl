@@ -5,9 +5,9 @@ import (
 	"io"
 )
 
-// renderPreview writes the human-readable zero-write preview. Blocking
-// conditions are listed explicitly; the footer states that nothing was
-// created regardless of outcome.
+// renderPreview writes the human-readable plan and preflight summary. In the
+// create flow it is shown before any cloud write (to stderr in text mode);
+// blocking conditions are listed explicitly. Nothing here mutates state.
 func renderPreview(w io.Writer, preview *Preview) error {
 	write := func(format string, args ...any) error {
 		_, err := fmt.Fprintf(w, format, args...)
@@ -98,9 +98,9 @@ func renderPreview(w io.Writer, preview *Preview) error {
 	if !preview.Ready {
 		status = "BLOCKED"
 	}
-	if err := write("\nPreview: %s\n", status); err != nil {
+	if err := write("\nPreflight: %s\n", status); err != nil {
 		return err
 	}
-	_, err := fmt.Fprint(w, "Zero-write preview: no journal or cloud resource was created.\n")
+	_, err := fmt.Fprint(w, "Nothing has been created yet.\n")
 	return err
 }

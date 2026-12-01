@@ -40,7 +40,8 @@ gcphcpctl cluster create my-cluster \
   --version 5.1.0-ec.3 --channel-group candidate
 
 # Enable the cluster Ingress capability (*.apps DNS, default wildcard certificate)
-# iam-output.json must come from 'gcphcpctl iam create --enable-ingress'
+# iam-output.json must come from 'gcphcpctl iam create' (the receipt always
+# includes the ingress-op service account)
 gcphcpctl cluster create my-cluster \
   --iam-config-file iam-output.json \
   --network-config-file network-output.json \
@@ -318,33 +319,51 @@ and project lookups succeed while both report disabled), so their state
 carries no signal about whether the platform will work.
 
 ```bash
-# Create IAM infrastructure for a cluster
-gcphcpctl iam create <infra-id> --oidc-issuer-url https://oidc.example.com/my-cluster
-gcphcpctl iam create <infra-id> --oidc-jwks-file /path/to/jwks.json
-gcphcpctl iam create <infra-id> --oidc-issuer-url https://oidc.example.com --output-file iam-output.json
-
-# Also create the optional ingress-operator service account
-gcphcpctl iam create <infra-id> --oidc-issuer-url https://oidc.example.com --enable-ingress
+# Create IAM infrastructure for a cluster from the release's catalog contract
+gcphcpctl iam create <infra-id> --version 5.1.0-ec.3 \
+  --oidc-issuer-url https://oidc.example.com/my-cluster
+gcphcpctl iam create <infra-id> --version 5.1.0-ec.3 \
+  --oidc-issuer-url https://oidc.example.com --output-file receipt.json
 
 # Destroy IAM infrastructure for a cluster
 gcphcpctl iam destroy <infra-id>
 gcphcpctl iam destroy <infra-id> --yes    # skip confirmation prompt
 ```
 
+`--version` resolves the release's WIFConfigTemplate IAM contract from the
+catalog, renders the exact installation resources (custom roles, component
+service accounts, WIF pool and provider, grants) and preflights them against
+the project: collisions with foreign resources, soft-deleted tombstones,
+permissions that cannot be granted in custom roles, a missing default Compute
+worker service account or exceeded custom-role quota all stop the run before
+anything is created.
+
+Permissions GCP reports as `TESTING` custom-role support do not block the run:
+the published catalog contract is the policy that justifies using them, and GCP
+accepts them in custom roles. They are recorded as preflight warnings in the
+preview output and carried on the receipt, so a complete receipt durably shows
+which granted permissions rely on Google's testing surface.
+
+The run converges: existing resources with exactly the planned content are
+adopted, absent ones are created, and re-running after a partial failure
+completes the remainder. A receipt is written on every exit path (stdout by
+default, `--output-file` to keep it) with a `status` of `complete`, `partial`
+or `blocked`; pass a complete receipt to `cluster create --iam-config-file`.
+Only a complete receipt may be wired into a cluster.
+
 All create operations are idempotent (safe to run multiple times). Destroy
 operations tolerate not-found errors gracefully.
 
-The `ctrlplane-op` service account is granted `roles/compute.securityAdmin` so
-the control-plane-operator can manage the worker firewall rule. Re-run
-`gcphcpctl iam create <infra-id>` on clusters created before this grant existed
-to apply it.
+The catalog contract grants the control-plane component the permissions it
+needs to manage the worker firewall rule. Re-run `gcphcpctl iam create
+<infra-id> --version <version>` on clusters created before that grant existed
+to apply it (the run converges onto existing resources).
 
 #### Optional Ingress service account
 
-The cluster Ingress capability is opt-in. `--enable-ingress` additionally
-creates the `ingress-op` service account (project role `roles/dns.admin`, WIF
-binding to `openshift-ingress-operator/ingress-operator`) and reports its email
-in the create output as `serviceAccounts.ingress-op`:
+The cluster Ingress capability is opt-in. With the catalog-driven `iam
+create`, the `ingress-op` service account is contract-required: every receipt
+reports its email in `serviceAccounts.ingress-op`:
 
 ```json
 {
@@ -355,8 +374,7 @@ in the create output as `serviceAccounts.ingress-op`:
 }
 ```
 
-Without the flag no ingress account is created and the output keeps its previous
-shape, so existing automation is unaffected. `cluster create` sets
+`cluster create` sets
 `spec.platform.gcp.workloadIdentity.serviceAccountsRef.ingressEmail` from that
 field, and only then does the platform enable Ingress: the guest ingress operator
 publishes the `*.apps` Cloud DNS records and the platform stages the default
@@ -367,10 +385,13 @@ The presence of `serviceAccounts.ingress-op` in the IAM config decides whether
 Ingress is enabled; `--enable-ingress` only asserts that the account is there and
 fails otherwise.
 
-Role definitions live in `pkg/infra/iam/iam-bindings.json`. The `ingress-op` entry
-matches [openshift/hypershift#9958](https://github.com/openshift/hypershift/pull/9958)
-exactly; gcp-hcp-ctl differs only in keeping it out of the default create path
-unless `--enable-ingress` is passed, while `iam destroy` always cleans it up.
+Role definitions live in `pkg/infra/iam/iam-bindings.json` (the legacy
+embedded flow used by `cluster create --setup-infra`); the catalog-driven
+`iam create` renders roles from the release's WIFConfigTemplate contract. The
+`ingress-op` entry matches
+[openshift/hypershift#9958](https://github.com/openshift/hypershift/pull/9958)
+exactly; the legacy flow keeps it out of the default create path unless
+`--enable-ingress` is passed, while `iam destroy` always cleans it up.
 
 `iam destroy` deletes every definition, including the optional ingress account,
 whether or not it was created; missing service accounts are tolerated.
@@ -409,8 +430,9 @@ manually before destroying the VPC.
 
 * CPO needs `roles/compute.securityAdmin` to manage the rule. `gcphcpctl iam
   create` grants it, but **existing** clusters created before this role was
-  added must re-run `gcphcpctl iam create <infra-id>`; otherwise the
-  `GCPFirewallRulesReady` condition reports a permission failure indefinitely.
+  added must re-run `gcphcpctl iam create <infra-id> --version <version>`;
+  otherwise the `GCPFirewallRulesReady` condition reports a permission failure
+  indefinitely.
 * Delete the HostedCluster before `network destroy` so CPO tears down its rule,
   then delete any remaining `<infra-id>-internal-cluster` or legacy
   `<infra-id>-allow-kubelet` rule manually. This CLI does not delete firewall
