@@ -297,34 +297,34 @@ Accounts with IAM role bindings.
 `iam create`, `network create`, and `cluster create --setup-infra` verify up
 front that the Google Cloud services they depend on are enabled in the target
 project, and fail fast with the `gcloud services enable` command to run
-otherwise. The required services mirror the documented project onboarding
-command, so every infra entry point enforces the same project-level contract:
+otherwise. Every checked service is one whose disablement demonstrably breaks
+the platform:
 
-- `cloudresourcemanager.googleapis.com`
-- `iam.googleapis.com`
 - `iamcredentials.googleapis.com` — not called by the CLI itself, but by the
   hosted control plane, which exchanges workload identity tokens for
   service-account credentials; without it node pools cannot create GCE
   instances
-- `compute.googleapis.com`
-- `dns.googleapis.com`
-- `networkservices.googleapis.com`
-- `networkmanagement.googleapis.com`
+- `compute.googleapis.com` — VPC, subnets, firewall, node instances
+- `dns.googleapis.com` — the control plane creates a private Cloud DNS zone
+  for the cluster domain; without it workers cannot resolve the ignition
+  endpoint and never join
+- `networkservices.googleapis.com` — ingress components
+- `networkmanagement.googleapis.com` — connectivity checks
 
 The corresponding onboarding command is:
 
 ```bash
-gcloud services enable cloudresourcemanager.googleapis.com iam.googleapis.com \
-  iamcredentials.googleapis.com compute.googleapis.com dns.googleapis.com \
-  networkservices.googleapis.com networkmanagement.googleapis.com \
-  --project=$PROJECT_ID
+gcloud services enable iamcredentials.googleapis.com compute.googleapis.com \
+  dns.googleapis.com networkservices.googleapis.com \
+  networkmanagement.googleapis.com --project=$PROJECT_ID
 ```
 
 The check itself needs `serviceusage.googleapis.com` and
-`roles/serviceusage.serviceUsageViewer`. Note that Service Usage may report
-`iam.googleapis.com` and `cloudresourcemanager.googleapis.com` as disabled on
-projects where both APIs demonstrably work; running the onboarding command
-above flips their reported state to enabled.
+`roles/serviceusage.serviceUsageViewer`. `iam.googleapis.com` and
+`cloudresourcemanager.googleapis.com` are deliberately not checked: both
+function regardless of their Service Usage state (service-account creation
+and project lookups succeed while both report disabled), so their state
+carries no signal about whether the platform will work.
 
 ```bash
 # Create IAM infrastructure for a cluster

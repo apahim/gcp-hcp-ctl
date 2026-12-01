@@ -68,13 +68,12 @@ func TestCheckRequiredAllEnabled(t *testing.T) {
 	}
 }
 
-// TestRequiredServicesMatchesOnboardingCommand pins the shared list to the
-// documented gcloud services enable onboarding command, so that any change
-// here is deliberate and mirrored in the project onboarding docs.
-func TestRequiredServicesMatchesOnboardingCommand(t *testing.T) {
+// TestRequiredServicesPinned pins the shared list: every entry is a service
+// whose disablement demonstrably breaks the platform. iam.googleapis.com and
+// cloudresourcemanager.googleapis.com are deliberately absent (they function
+// regardless of their Service Usage state); see the RequiredServices comment.
+func TestRequiredServicesPinned(t *testing.T) {
 	want := []string{
-		"cloudresourcemanager.googleapis.com",
-		"iam.googleapis.com",
 		"iamcredentials.googleapis.com",
 		"compute.googleapis.com",
 		"dns.googleapis.com",

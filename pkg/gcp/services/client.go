@@ -17,32 +17,29 @@ import (
 const stateEnabled = "ENABLED"
 
 // RequiredServices are the Google Cloud services that must be enabled in the
-// target project before any infrastructure is created. The list mirrors the
-// documented project onboarding command:
+// target project before any infrastructure is created. Every entry is a
+// service whose disablement demonstrably breaks the platform:
 //
-//	gcloud services enable cloudresourcemanager.googleapis.com iam.googleapis.com \
-//	  iamcredentials.googleapis.com compute.googleapis.com dns.googleapis.com \
-//	  networkservices.googleapis.com networkmanagement.googleapis.com \
-//	  --project=$PROJECT_ID
+//   - iamcredentials.googleapis.com: not called by this CLI; the hosted
+//     control plane uses it at runtime to exchange workload identity tokens
+//     for service-account credentials, and node pools cannot create GCE
+//     instances when it is disabled.
+//   - dns.googleapis.com: the control plane creates a private Cloud DNS zone
+//     for the cluster domain; without it workers cannot resolve the ignition
+//     endpoint and never join.
+//   - compute.googleapis.com: required by network setup (VPC, subnets,
+//     firewall) and by node pool instance creation.
+//   - networkservices / networkmanagement: required by ingress and
+//     connectivity components.
 //
-// Checking the full set enforces the same project-level contract from every
-// infra entry point (iam create, network create, cluster create
-// --setup-infra), so a service disabled by a skipped onboarding step is
-// reported up front instead of surfacing a confusing 403 from a later API
-// call.
-//
-// iamcredentials.googleapis.com is not called by this CLI: the hosted control
-// plane uses it at runtime to exchange workload identity tokens for
-// service-account credentials in the project, and node pools cannot create
-// GCE instances when it is disabled.
-//
-// Note that Service Usage may report iam.googleapis.com and
-// cloudresourcemanager.googleapis.com as DISABLED on projects where both APIs
-// demonstrably work; the check flags them until the documented enable command
-// is run.
+// iam.googleapis.com and cloudresourcemanager.googleapis.com are deliberately
+// excluded: both function regardless of their Service Usage flag (verified on
+// a fresh project: service-account creation and project lookups succeed while
+// both report DISABLED), so their state carries no signal about whether the
+// platform will work. Requiring them produced false failures on healthy
+// projects; their 403 errors are already covered by the reactive hints in
+// pkg/gcp/iam/client.go.
 var RequiredServices = []string{
-	"cloudresourcemanager.googleapis.com",
-	"iam.googleapis.com",
 	"iamcredentials.googleapis.com",
 	"compute.googleapis.com",
 	"dns.googleapis.com",
