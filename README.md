@@ -33,24 +33,24 @@ Create, inspect, list, delete, and log in to clusters via the platform API serve
 gcphcpctl cluster create my-cluster \
   --iam-config-file iam-config.json \
   --network-config-file network-config.json \
-  --version 4.22.0-rc.5 --channel-group candidate
+  --version 5.1.0-ec.3 --channel-group candidate
 
 # Create a cluster with automatic infrastructure provisioning
 gcphcpctl cluster create my-cluster \
   --setup-infra --project my-project \
-  --version 4.22.0-rc.5 --channel-group candidate
+  --version 5.1.0-ec.3 --channel-group candidate
 
 # Enable the cluster Ingress capability (*.apps DNS, default wildcard certificate)
 # iam-config.json must come from 'gcphcpctl iam create --enable-ingress'
 gcphcpctl cluster create my-cluster \
   --iam-config-file iam-config.json \
   --network-config-file network-config.json \
-  --version 4.22.0-rc.5 --channel-group candidate --enable-ingress
+  --version 5.1.0-ec.3 --channel-group candidate --enable-ingress
 
 # Same in one step: create the ingress account during --setup-infra
 gcphcpctl cluster create my-cluster \
   --setup-infra --project my-project --enable-ingress \
-  --version 4.22.0-rc.5 --channel-group candidate
+  --version 5.1.0-ec.3 --channel-group candidate
 
 # Dry run (show payload without creating)
 gcphcpctl cluster create my-cluster \
@@ -88,10 +88,10 @@ Version strings must not contain whitespace, a leading `v`, or build metadata:
 
 ```bash
 # Let the server select the newest eligible patch in the requested minor
-gcphcpctl cluster upgrade control-plane my-cluster --version 4.23
+gcphcpctl cluster upgrade control-plane my-cluster --version 5.0
 
 # Request an exact eligible release
-gcphcpctl cluster upgrade control-plane my-cluster --version 4.23.9
+gcphcpctl cluster upgrade control-plane my-cluster --version 5.0.9
 
 # Inspect the running version, target, and upgrade conditions
 gcphcpctl cluster get my-cluster
@@ -114,13 +114,13 @@ Create, inspect, list, scale, upgrade, and delete nodepools via the platform API
 ```bash
 # Create a nodepool in a cluster
 gcphcpctl nodepool create my-nodepool --cluster my-cluster \
-  --zone us-central1-a --subnet my-subnet --version 4.22.0 --replicas 2
+  --zone us-central1-a --subnet my-subnet --version 5.0.0 --replicas 2
 gcphcpctl nodepool create workers --cluster my-cluster \
-  --zone us-central1-a --subnet my-subnet --version 4.22.0 \
+  --zone us-central1-a --subnet my-subnet --version 5.0.0 \
   --replicas 3 --instance-type n2-standard-8 --disk-size 200
 gcphcpctl nodepool create workers --cluster my-cluster \
   --zone us-central1-a --subnet my-subnet \
-  --replicas 2 --version 4.22.0-rc.5 --channel-group candidate
+  --replicas 2 --version 5.1.0-ec.3 --channel-group candidate
 
 # Get a nodepool by name or ID
 gcphcpctl nodepool get my-nodepool
@@ -135,14 +135,14 @@ gcphcpctl nodepool list -o json
 gcphcpctl nodepool scale my-nodepool --replicas 5
 
 # Request an upgrade (preserves an existing schedule; immediate if none exists)
-gcphcpctl nodepool upgrade my-nodepool --version 4.22.16
+gcphcpctl nodepool upgrade my-nodepool --version 5.0.0
 
 # Schedule the earliest upgrade start (RFC 3339)
-gcphcpctl nodepool upgrade my-nodepool --version 4.22.16 \
+gcphcpctl nodepool upgrade my-nodepool --version 5.0.0 \
   --start-time 2026-11-20T03:00:00Z
 
 # Explicitly clear a pending schedule to make the upgrade immediately eligible
-gcphcpctl nodepool upgrade my-nodepool --version 4.22.16 --clear-start-time
+gcphcpctl nodepool upgrade my-nodepool --version 5.0.0 --clear-start-time
 
 # Inspect upgrade progress and conditions on the NodePool
 gcphcpctl nodepool get my-nodepool
@@ -473,7 +473,7 @@ values in the config file.
 gcphcpctl regions list --env integration
 gcphcpctl cluster list --region us-central1 --env integration
 gcphcpctl cluster create my-cluster --region us-central1 --env integration \
-  --version 4.22.0-rc.5 --setup-infra --project my-project
+  --version 5.0.0 --setup-infra --project my-project
 ```
 
 | Flag | Env Var | Config Key | Description |

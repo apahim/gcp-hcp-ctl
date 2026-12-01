@@ -25,7 +25,7 @@ func TestUpgradeControlPlaneRequiresVersion(t *testing.T) {
 }
 
 func TestUpgradeControlPlanePatchesCluster(t *testing.T) {
-	for _, version := range []string{"4.23", "4.23.9", "5.0.0-ec.6"} {
+	for _, version := range []string{"5.0", "5.0.9", "5.0.0-ec.6"} {
 		for _, format := range []string{"text", "json", "yaml"} {
 			t.Run(version+"/"+format, func(t *testing.T) {
 				const ingressEmail = "ingress@example-project.iam.gserviceaccount.com"
@@ -52,7 +52,7 @@ func TestUpgradeControlPlanePatchesCluster(t *testing.T) {
 					cluster.Spec.Platform.GCP = &gcpv1.GCPClusterPlatform{
 						WorkloadIdentity: gcpv1.WorkloadIdentitySpec{ServiceAccountsRef: &gcpv1.ServiceAccountsRef{IngressEmail: &email}},
 					}
-					cluster.Status.HostedClusterResult = &gcpv1.HostedClusterResult{Version: "4.22.19"}
+					cluster.Status.HostedClusterResult = &gcpv1.HostedClusterResult{Version: "5.0.1"}
 					w.Header().Set("Content-Type", "application/json")
 					if err := json.NewEncoder(w).Encode(cluster); err != nil {
 						t.Error(err)
@@ -88,8 +88,8 @@ func TestUpgradeControlPlanePatchesCluster(t *testing.T) {
 
 func TestUpgradeControlPlaneRejectsInvalidVersion(t *testing.T) {
 	for _, version := range []string{
-		"4", "v4.23.9", "04.23", "4.23oops", "4.23-rc.1", "4.23.9+build",
-		" v4.23.9", " 4.23.9", "4.23.9 ", "\tv4.23.9", "5.0.0-ec.6 ", "4.23 ",
+		"5", "v5.0.9", "05.0", "5.0oops", "5.0-rc.1", "5.0.9+build",
+		" v5.0.9", " 5.0.9", "5.0.9 ", "\tv5.0.9", "5.0.0-ec.6 ", "5.0 ",
 	} {
 		t.Run(version, func(t *testing.T) {
 			requests := 0
@@ -149,7 +149,7 @@ func TestUpgradeControlPlaneReturnsAPIError(t *testing.T) {
 			}
 			cmd := newUpgradeControlPlaneCmd()
 			cmd.SetContext(context.WithValue(t.Context(), clientKey, client))
-			cmd.SetArgs([]string{"test-cluster", "--version", "4.23"})
+			cmd.SetArgs([]string{"test-cluster", "--version", "5.0"})
 			var out bytes.Buffer
 			cmd.SetOut(&out)
 			cmd.SetErr(&bytes.Buffer{})

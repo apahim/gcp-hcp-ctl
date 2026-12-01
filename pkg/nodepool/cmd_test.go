@@ -298,15 +298,15 @@ func TestFindCondition(t *testing.T) {
 func TestObservedVersion(t *testing.T) {
 	t.Run("uses observed version rather than desired release", func(t *testing.T) {
 		np := &gcpv1.NodePool{
-			Spec:   gcpv1.NodePoolSpec{Release: gcpv1.NodePoolReleaseSpec{Version: "4.22.16"}},
-			Status: gcpv1.NodePoolStatus{Version: "4.22.14"},
+			Spec:   gcpv1.NodePoolSpec{Release: gcpv1.NodePoolReleaseSpec{Version: "5.0.16"}},
+			Status: gcpv1.NodePoolStatus{Version: "5.0.14"},
 		}
-		if got := observedVersion(np); got != "4.22.14" {
-			t.Errorf("expected observed version 4.22.14, got %q", got)
+		if got := observedVersion(np); got != "5.0.14" {
+			t.Errorf("expected observed version 5.0.14, got %q", got)
 		}
 	})
 	t.Run("does not substitute desired version before installation", func(t *testing.T) {
-		np := &gcpv1.NodePool{Spec: gcpv1.NodePoolSpec{Release: gcpv1.NodePoolReleaseSpec{Version: "4.22.16"}}}
+		np := &gcpv1.NodePool{Spec: gcpv1.NodePoolSpec{Release: gcpv1.NodePoolReleaseSpec{Version: "5.0.16"}}}
 		if got := observedVersion(np); got != "<unknown>" {
 			t.Errorf("expected unknown observed version, got %q", got)
 		}
@@ -317,12 +317,12 @@ func TestTargetVersion(t *testing.T) {
 	for _, tc := range []struct {
 		name, current, desired, condition, want string
 	}{
-		{name: "initial installation", desired: "4.22.16", want: "-"},
-		{name: "no upgrade", current: "4.22.16", desired: "4.22.16", want: "-"},
-		{name: "upgrade requested", current: "4.22.14", desired: "4.22.16", want: "4.22.16"},
-		{name: "scheduled upgrade", current: "4.22.14", desired: "4.22.16", condition: "NodePoolUpgradeScheduled", want: "4.22.16"},
-		{name: "canceled request with stale scheduled condition", current: "4.22.16", desired: "4.22.16", condition: "NodePoolUpgradeScheduled", want: "-"},
-		{name: "waiting for healthy completion", current: "4.22.16", desired: "4.22.16", condition: "NodePoolUpgradeProgressing", want: "4.22.16"},
+		{name: "initial installation", desired: "5.0.16", want: "-"},
+		{name: "no upgrade", current: "5.0.16", desired: "5.0.16", want: "-"},
+		{name: "upgrade requested", current: "5.0.14", desired: "5.0.16", want: "5.0.16"},
+		{name: "scheduled upgrade", current: "5.0.14", desired: "5.0.16", condition: "NodePoolUpgradeScheduled", want: "5.0.16"},
+		{name: "canceled request with stale scheduled condition", current: "5.0.16", desired: "5.0.16", condition: "NodePoolUpgradeScheduled", want: "-"},
+		{name: "waiting for healthy completion", current: "5.0.16", desired: "5.0.16", condition: "NodePoolUpgradeProgressing", want: "5.0.16"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			np := &gcpv1.NodePool{
@@ -615,7 +615,7 @@ func TestNodepoolCommandErrorBoundary(t *testing.T) {
 		{"list forbidden", 403, `{"error":"forbidden","message":"` + secrets + `"}`, `listing nodepools: permission denied`, []string{"list"}, false},
 		{"scale forbidden", 403, `{"error":"forbidden","message":"` + secrets + `"}`, `scaling nodepool test-pool: permission denied`, []string{"scale", "test-pool", "--replicas", "3"}, false},
 		{"delete forbidden", 403, `{"error":"forbidden","message":"` + secrets + `"}`, `deleting nodepool test-pool: permission denied`, []string{"delete", "test-pool", "--confirm"}, false},
-		{"create uncertain", 503, `{"error":"` + secrets + `"}`, `creating nodepool: service unavailable; check the resource before retrying`, []string{"create", "test-pool", "--cluster", "test-cluster", "--version", "4.22.0", "--zone", "us-central1-a", "--subnet", "test-subnet"}, true},
+		{"create uncertain", 503, `{"error":"` + secrets + `"}`, `creating nodepool: service unavailable; check the resource before retrying`, []string{"create", "test-pool", "--cluster", "test-cluster", "--version", "5.0.0", "--zone", "us-central1-a", "--subnet", "test-subnet"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err, out, stderr := executeNodepoolError(t, tc.code, tc.body, tc.args...)
@@ -644,7 +644,7 @@ func TestNodepoolCommandErrorBoundary(t *testing.T) {
 
 func TestNodepoolCreateInvalidSuccessDoesNotLeak(t *testing.T) {
 	body := `{"kind":"NodePool","metadata":{"name":"Bearer synthetic-token"}`
-	err, out, stderr := executeNodepoolError(t, 200, body, "create", "test-pool", "--cluster", "test-cluster", "--version", "4.22.0", "--zone", "us-central1-a", "--subnet", "test-subnet")
+	err, out, stderr := executeNodepoolError(t, 200, body, "create", "test-pool", "--cluster", "test-cluster", "--version", "5.0.0", "--zone", "us-central1-a", "--subnet", "test-subnet")
 	want := "creating nodepool: server reported success, but its response was invalid; check the resource before retrying"
 	var httpErr *platformapi.HTTPError
 	if err == nil || err.Error() != want || !platformapi.IsUncertainOutcome(err) || errors.As(err, &httpErr) {

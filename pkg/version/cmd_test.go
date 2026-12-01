@@ -82,7 +82,7 @@ func TestVersionListReturnsWarningWriteError(t *testing.T) {
 			writeVersionFixture(t, w, []byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"InternalError"}`))
 			return
 		}
-		writeVersionFixture(t, w, []byte(`{"apiVersion":"gcp.managed.openshift.io/v1","kind":"VersionList","items":[{"metadata":{"name":"4.22.14"}}]}`))
+		writeVersionFixture(t, w, []byte(`{"apiVersion":"gcp.managed.openshift.io/v1","kind":"VersionList","items":[{"metadata":{"name":"5.0.14"}}]}`))
 	})
 	cmd := newListCmd()
 	cmd.SetContext(context.WithValue(context.Background(), clientKey, client))
@@ -99,9 +99,9 @@ func TestVersionCommandsUseConfiguredOutput(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/apis/gcp.managed.openshift.io/v1/versions":
-			writeVersionFixture(t, w, []byte(`{"apiVersion":"gcp.managed.openshift.io/v1","kind":"VersionList","items":[{"metadata":{"name":"4.22.14"},"spec":{"channelGroups":["stable"]}}]}`))
-		case "/apis/gcp.managed.openshift.io/v1/versions/4.22.14":
-			writeVersionFixture(t, w, []byte(`{"apiVersion":"gcp.managed.openshift.io/v1","kind":"Version","metadata":{"name":"4.22.14"},"spec":{"channelGroups":["stable"]}}`))
+			writeVersionFixture(t, w, []byte(`{"apiVersion":"gcp.managed.openshift.io/v1","kind":"VersionList","items":[{"metadata":{"name":"5.0.14"},"spec":{"channelGroups":["stable"]}}]}`))
+		case "/apis/gcp.managed.openshift.io/v1/versions/5.0.14":
+			writeVersionFixture(t, w, []byte(`{"apiVersion":"gcp.managed.openshift.io/v1","kind":"Version","metadata":{"name":"5.0.14"},"spec":{"channelGroups":["stable"]}}`))
 		default:
 			t.Errorf("unexpected request path: %s", r.URL.Path)
 		}
@@ -111,8 +111,8 @@ func TestVersionCommandsUseConfiguredOutput(t *testing.T) {
 		args               []string
 	}{
 		{name: "configured list JSON", format: "json", args: []string{"list"}, want: `"kind": "VersionList"`},
-		{name: "configured get YAML", format: "yaml", args: []string{"get", "4.22.14"}, want: "kind: Version"},
-		{name: "explicit output overrides config", format: "yaml", args: []string{"get", "4.22.14", "-o", "json"}, want: `"kind": "Version"`},
+		{name: "configured get YAML", format: "yaml", args: []string{"get", "5.0.14"}, want: "kind: Version"},
+		{name: "explicit output overrides config", format: "yaml", args: []string{"get", "5.0.14", "-o", "json"}, want: `"kind": "Version"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err, stdout, stderr := executeVersionTestCommandWithFormat(t, client, tc.format, tc.args...)
@@ -138,8 +138,8 @@ func TestVersionListCommand(t *testing.T) {
   "apiVersion":"gcp.managed.openshift.io/v1",
   "kind":"VersionList",
   "items":[
-    {"metadata":{"name":"4.22.10"},"spec":{"channelGroups":["fast","stable"]}},
-    {"metadata":{"name":"4.22.2"},"spec":{"channelGroups":["candidate","stable"]}}
+    {"metadata":{"name":"5.0.10"},"spec":{"channelGroups":["fast","stable"]}},
+    {"metadata":{"name":"5.0.2"},"spec":{"channelGroups":["candidate","stable"]}}
   ]
 }`))
 		case "/apis/gcp.managed.openshift.io/v1/channels":
@@ -147,7 +147,7 @@ func TestVersionListCommand(t *testing.T) {
   "apiVersion":"gcp.managed.openshift.io/v1",
   "kind":"ChannelList",
   "items":[
-    {"metadata":{"name":"stable"},"spec":{"installDefaultVersion":"4.22.10","fleetMinorVersion":"4.22"}}
+    {"metadata":{"name":"stable"},"spec":{"installDefaultVersion":"5.0.10","fleetMinorVersion":"5.0"}}
   ]
 }`))
 		default:
@@ -162,24 +162,24 @@ func TestVersionListCommand(t *testing.T) {
 	if stderr != "" {
 		t.Errorf("unexpected stderr: %q", stderr)
 	}
-	for _, want := range []string{"VERSION", "CHANNEL GROUPS", "4.22.2", "candidate, stable", "4.22.10", "fast, stable (default)"} {
+	for _, want := range []string{"VERSION", "CHANNEL GROUPS", "5.0.2", "candidate, stable", "5.0.10", "fast, stable (default)"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("output missing %q:\n%s", want, stdout)
 		}
 	}
-	if strings.Index(stdout, "4.22.2") > strings.Index(stdout, "4.22.10") {
+	if strings.Index(stdout, "5.0.2") > strings.Index(stdout, "5.0.10") {
 		t.Errorf("versions are not semantically ordered:\n%s", stdout)
 	}
 }
 
 func TestVersionListMixedNamesHaveConsistentOrder(t *testing.T) {
 	for _, names := range [][]string{
-		{"4.22.2", "4.22.10", "4.22.11x"},
-		{"4.22.2", "4.22.11x", "4.22.10"},
-		{"4.22.10", "4.22.2", "4.22.11x"},
-		{"4.22.10", "4.22.11x", "4.22.2"},
-		{"4.22.11x", "4.22.2", "4.22.10"},
-		{"4.22.11x", "4.22.10", "4.22.2"},
+		{"5.0.2", "5.0.10", "5.0.11x"},
+		{"5.0.2", "5.0.11x", "5.0.10"},
+		{"5.0.10", "5.0.2", "5.0.11x"},
+		{"5.0.10", "5.0.11x", "5.0.2"},
+		{"5.0.11x", "5.0.2", "5.0.10"},
+		{"5.0.11x", "5.0.10", "5.0.2"},
 	} {
 		t.Run(strings.Join(names, "_"), func(t *testing.T) {
 			client := versionTestClient(t, func(w http.ResponseWriter, r *http.Request) {
@@ -217,7 +217,7 @@ func TestVersionListMixedNamesHaveConsistentOrder(t *testing.T) {
 							got = append(got, version.Name)
 						}
 					}
-					if want := "4.22.2,4.22.10,4.22.11x"; strings.Join(got, ",") != want {
+					if want := "5.0.2,5.0.10,5.0.11x"; strings.Join(got, ",") != want {
 						t.Errorf("ordering = %v, want %s", got, want)
 					}
 				})
@@ -237,7 +237,7 @@ func TestVersionListCommandContinuesWhenChannelsFail(t *testing.T) {
 		writeVersionFixture(t, w, []byte(`{
   "apiVersion":"gcp.managed.openshift.io/v1",
   "kind":"VersionList",
-  "items":[{"metadata":{"name":"4.22.14"},"spec":{"channelGroups":["stable"]}}]
+  "items":[{"metadata":{"name":"5.0.14"},"spec":{"channelGroups":["stable"]}}]
 }`))
 	})
 
@@ -245,7 +245,7 @@ func TestVersionListCommandContinuesWhenChannelsFail(t *testing.T) {
 	if err != nil {
 		t.Fatalf("executing command: %v", err)
 	}
-	if !strings.Contains(stdout, "4.22.14") || !strings.Contains(stdout, "stable") {
+	if !strings.Contains(stdout, "5.0.14") || !strings.Contains(stdout, "stable") {
 		t.Errorf("version output missing after channel failure:\n%s", stdout)
 	}
 	if !strings.Contains(stderr, "Warning: unable to load channel defaults") {
@@ -255,19 +255,19 @@ func TestVersionListCommandContinuesWhenChannelsFail(t *testing.T) {
 
 func TestVersionGetCommandYAML(t *testing.T) {
 	client := versionTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/apis/gcp.managed.openshift.io/v1/versions/4.22.14" {
+		if r.URL.Path != "/apis/gcp.managed.openshift.io/v1/versions/5.0.14" {
 			t.Errorf("path = %q", r.URL.Path)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		writeVersionFixture(t, w, []byte(`{
   "apiVersion":"gcp.managed.openshift.io/v1",
   "kind":"Version",
-  "metadata":{"name":"4.22.14","managedFields":[{"manager":"gecko-controllers","fieldsV1":{"f:spec":{"f:releaseImage":{}}}}]},
+  "metadata":{"name":"5.0.14","managedFields":[{"manager":"gecko-controllers","fieldsV1":{"f:spec":{"f:releaseImage":{}}}}]},
   "spec":{"channelGroups":["stable"]}
 }`))
 	})
 
-	err, stdout, stderr := executeVersionTestCommand(t, client, "get", "4.22.14", "-o", "yaml")
+	err, stdout, stderr := executeVersionTestCommand(t, client, "get", "5.0.14", "-o", "yaml")
 	if err != nil {
 		t.Fatalf("executing command: %v", err)
 	}
@@ -277,7 +277,7 @@ func TestVersionGetCommandYAML(t *testing.T) {
 	for _, want := range []string{
 		"apiVersion: gcp.managed.openshift.io/v1",
 		"kind: Version",
-		"name: 4.22.14",
+		"name: 5.0.14",
 		"channelGroups:",
 		"- stable",
 	} {
@@ -299,8 +299,8 @@ func TestVersionGetCommandNotFound(t *testing.T) {
 		writeVersionFixture(t, w, []byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"NotFound"}`))
 	})
 
-	err, stdout, _ := executeVersionTestCommand(t, client, "get", "4.19.99")
-	if err == nil || err.Error() != `getting version "4.19.99": not found` {
+	err, stdout, _ := executeVersionTestCommand(t, client, "get", "5.0.99")
+	if err == nil || err.Error() != `getting version "5.0.99": not found` {
 		t.Fatalf("error = %v", err)
 	}
 	if stdout != "" {

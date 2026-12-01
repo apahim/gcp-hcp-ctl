@@ -372,11 +372,11 @@ func TestReleaseVersion(t *testing.T) {
 	t.Run("When release version is set it should return it", func(t *testing.T) {
 		c := &gcpv1.Cluster{
 			Spec: gcpv1.ClusterSpec{
-				Release: gcpv1.ClusterReleaseSpec{Version: "4.22.0"},
+				Release: gcpv1.ClusterReleaseSpec{Version: "5.0.0"},
 			},
 		}
-		if got := releaseVersion(c); got != "4.22.0" {
-			t.Errorf("expected '4.22.0', got %q", got)
+		if got := releaseVersion(c); got != "5.0.0" {
+			t.Errorf("expected '5.0.0', got %q", got)
 		}
 	})
 
@@ -391,13 +391,13 @@ func TestReleaseVersion(t *testing.T) {
 
 	t.Run("When an observed version exists it should return that version", func(t *testing.T) {
 		c := &gcpv1.Cluster{
-			Spec: gcpv1.ClusterSpec{Release: gcpv1.ClusterReleaseSpec{Version: "4.23.0-ec.1"}},
+			Spec: gcpv1.ClusterSpec{Release: gcpv1.ClusterReleaseSpec{Version: "5.0.0-ec.1"}},
 			Status: gcpv1.ClusterStatus{
-				HostedClusterResult: &gcpv1.HostedClusterResult{Version: "4.22.14"},
+				HostedClusterResult: &gcpv1.HostedClusterResult{Version: "5.0.14"},
 			},
 		}
-		if got := releaseVersion(c); got != "4.22.14" {
-			t.Errorf("expected '4.22.14', got %q", got)
+		if got := releaseVersion(c); got != "5.0.14" {
+			t.Errorf("expected '5.0.14', got %q", got)
 		}
 	})
 }
@@ -411,26 +411,26 @@ func TestPrintClusterVersionLabels(t *testing.T) {
 	}{
 		{
 			name:    "creating",
-			want:    []string{"Target Version:  4.23.0-ec.1 (candidate)"},
+			want:    []string{"Target Version:  5.0.0-ec.1 (candidate)"},
 			notWant: []string{"Current Version:"},
 		},
 		{
 			name:    "upgrading",
-			current: "4.22.14",
-			want:    []string{"Current Version: 4.22.14", "Target Version:  4.23.0-ec.1 (candidate)"},
-			notWant: []string{"Current Version: 4.23.0-ec.1"},
+			current: "5.0.14",
+			want:    []string{"Current Version: 5.0.14", "Target Version:  5.0.0-ec.1 (candidate)"},
+			notWant: []string{"Current Version: 5.0.0-ec.1"},
 		},
 		{
 			name:    "completed",
-			current: "4.23.0-ec.1",
-			want:    []string{"Current Version: 4.23.0-ec.1", "Target Version:  4.23.0-ec.1 (candidate)"},
+			current: "5.0.0-ec.1",
+			want:    []string{"Current Version: 5.0.0-ec.1", "Target Version:  5.0.0-ec.1 (candidate)"},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			c := &gcpv1.Cluster{
 				Spec: gcpv1.ClusterSpec{
-					Release: gcpv1.ClusterReleaseSpec{Version: "4.23.0-ec.1", ChannelGroup: "candidate"},
+					Release: gcpv1.ClusterReleaseSpec{Version: "5.0.0-ec.1", ChannelGroup: "candidate"},
 				},
 			}
 			if tt.current != "" {
@@ -463,24 +463,24 @@ func TestListClusterVersions(t *testing.T) {
 	}{
 		{
 			name:     "completed",
-			versions: [][2]string{{"4.23.9", "4.23.9"}},
-			wantRows: [][]string{{"4.23.9"}},
+			versions: [][2]string{{"5.0.9", "5.0.9"}},
+			wantRows: [][]string{{"5.0.9"}},
 		},
 		{
 			name:     "creating",
-			versions: [][2]string{{"", "4.23.9"}},
-			wantRows: [][]string{{"4.23.9"}},
+			versions: [][2]string{{"", "5.0.9"}},
+			wantRows: [][]string{{"5.0.9"}},
 		},
 		{
 			name:       "pending minor",
-			versions:   [][2]string{{"4.22.19", "4.23"}},
-			wantRows:   [][]string{{"4.22.19", "4.23"}},
+			versions:   [][2]string{{"5.0.19", "5.1"}},
+			wantRows:   [][]string{{"5.0.19", "5.1"}},
 			wantTarget: true,
 		},
 		{
 			name:       "mixed",
-			versions:   [][2]string{{"4.23.9", "4.23.9"}, {"4.22.19", "4.23.9"}, {"", "4.23.9"}},
-			wantRows:   [][]string{{"4.23.9", "<none>"}, {"4.22.19", "4.23.9"}, {"4.23.9", "<none>"}},
+			versions:   [][2]string{{"5.0.9", "5.0.9"}, {"5.0.19", "5.1.9"}, {"", "5.1.9"}},
+			wantRows:   [][]string{{"5.0.9", "<none>"}, {"5.0.19", "5.1.9"}, {"5.1.9", "<none>"}},
 			wantTarget: true,
 		},
 	} {
