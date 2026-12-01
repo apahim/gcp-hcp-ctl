@@ -7,16 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"log/slog"
 	"net/http"
 	"os"
 	"regexp"
 	"strings"
 
-	"github.com/go-logr/logr"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/discovery"
-	gcpservices "github.com/openshift-online/gcp-hcp-ctl/pkg/gcp/services"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/infra/iam"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/infra/network"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/platformapi"
@@ -70,7 +66,6 @@ func generateCompliantInfraID(clusterName string) (string, error) {
 type createOptions struct {
 	iamConfigFile     string
 	networkConfigFile string
-	setupInfra        bool
 	enableIngress     bool
 	endpointAccess    string
 	version           string
@@ -87,28 +82,22 @@ func newCreateCmd() *cobra.Command {
 		Short: "Create a cluster",
 		Long: `Create a cluster via the platform API server.
 
-Two modes of operation:
+Requires pre-created IAM and network resources passed as config files:
 
-  1. Config files: assemble from iam-config.json and network-config.json
-     gcphcpctl cluster create my-cluster \
-       --iam-config-file iam-config.json \
-       --network-config-file network-config.json \
-       --version 5.1.0-ec.3 --channel-group candidate
+  gcphcpctl cluster create my-cluster \
+    --iam-config-file iam-output.json \
+    --network-config-file network-output.json \
+    --version 5.1.0-ec.3 --channel-group candidate
 
-  2. Setup infra: provision IAM and network automatically, then create cluster
-     gcphcpctl cluster create my-cluster \
-       --setup-infra --project my-project \
-       --version 5.1.0-ec.3 --channel-group candidate
-
-Both --iam-config-file and --network-config-file are required in config-file mode.
+Use 'gcphcpctl iam create' and 'gcphcpctl network create' to provision
+the required resources first. This gives you full control over network
+topology, CIDR ranges, and connectivity to on-premises networks.
 
 The cluster Ingress capability is enabled only when the IAM config carries an
 ingress-operator service account (serviceAccounts.ingress-op), which
-'gcphcpctl iam create --enable-ingress' adds to its output. In config-file mode
-that field alone decides, and --enable-ingress only asserts it is there. With
---setup-infra, --enable-ingress creates that account and enables Ingress in one
-step. Without the account the ingressEmail field is omitted and Ingress stays
-disabled.`,
+'gcphcpctl iam create --enable-ingress' adds to its output. The --enable-ingress
+flag asserts the account is present and fails otherwise. Without the account
+the ingressEmail field is omitted and Ingress stays disabled.`,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 {
 				return fmt.Errorf("cluster name is required\n\nUsage: %s", cmd.UseLine())
@@ -121,10 +110,9 @@ disabled.`,
 		},
 	}
 
-	cmd.Flags().StringVar(&opts.iamConfigFile, "iam-config-file", "", "Path to IAM config JSON from 'gcphcpctl iam create'")
-	cmd.Flags().StringVar(&opts.networkConfigFile, "network-config-file", "", "Path to network config JSON from 'gcphcpctl network create'")
-	cmd.Flags().BoolVar(&opts.setupInfra, "setup-infra", false, "Automatically provision IAM and network infrastructure before creating cluster")
-	cmd.Flags().BoolVar(&opts.enableIngress, "enable-ingress", false, "Enable the cluster Ingress capability; needs serviceAccounts.ingress-op in the IAM config, created with 'iam create --enable-ingress' or by --setup-infra")
+	cmd.Flags().StringVar(&opts.iamConfigFile, "iam-config-file", "", "Path to IAM config JSON from 'gcphcpctl iam create' (required)")
+	cmd.Flags().StringVar(&opts.networkConfigFile, "network-config-file", "", "Path to network config JSON from 'gcphcpctl network create' (required)")
+	cmd.Flags().BoolVar(&opts.enableIngress, "enable-ingress", false, "Enable the cluster Ingress capability; needs serviceAccounts.ingress-op in the IAM config, created with 'iam create --enable-ingress'")
 	cmd.Flags().StringVar(&opts.endpointAccess, "endpoint-access", "PublicAndPrivate", "API server endpoint access: Private or PublicAndPrivate")
 	cmd.Flags().StringVar(&opts.version, "version", "", "OCP version (e.g. 5.0.0)")
 	cmd.Flags().StringVar(&opts.channelGroup, "channel-group", "stable", "Release channel group")
@@ -136,8 +124,11 @@ disabled.`,
 }
 
 func (o *createOptions) run(cmd *cobra.Command, clusterName string) error {
-	if o.dryRun && o.setupInfra {
-		return fmt.Errorf("--dry-run cannot be combined with --setup-infra because setup-infra has side effects")
+	if o.iamConfigFile == "" {
+		return fmt.Errorf("--iam-config-file is required; create IAM resources first with 'gcphcpctl iam create'")
+	}
+	if o.networkConfigFile == "" {
+		return fmt.Errorf("--network-config-file is required; create network resources first with 'gcphcpctl network create'")
 	}
 
 	switch o.endpointAccess {
@@ -188,26 +179,9 @@ func (o *createOptions) run(cmd *cobra.Command, clusterName string) error {
 		enableIngress:  o.enableIngress,
 	}
 
-	var cluster *gcpv1.Cluster
-
-	switch {
-	case o.iamConfigFile != "":
-		if o.networkConfigFile == "" {
-			return fmt.Errorf("--network-config-file is required with --iam-config-file")
-		}
-		cluster, err = buildPayloadFromConfigs(o.iamConfigFile, o.networkConfigFile, bpo)
-		if err != nil {
-			return err
-		}
-
-	case o.setupInfra:
-		cluster, err = buildPayloadWithInfraSetup(cmd.Context(), cmd.ErrOrStderr(), bpo)
-		if err != nil {
-			return err
-		}
-
-	default:
-		return fmt.Errorf("either --setup-infra or --iam-config-file and --network-config-file are required")
+	cluster, err := buildPayloadFromConfigs(o.iamConfigFile, o.networkConfigFile, bpo)
+	if err != nil {
+		return err
 	}
 
 	if o.dryRun {
@@ -226,7 +200,7 @@ func (o *createOptions) run(cmd *cobra.Command, clusterName string) error {
 	ns := platformapi.NamespaceForProject(bpo.projectID)
 	created, err := client.Clusters().Create(cmd.Context(), ns, cluster)
 	if err != nil {
-		return decorateCreateError(err, o.setupInfra)
+		return decorateCreateError(err)
 	}
 
 	return printCluster(cmd.OutOrStdout(), created, o.outputFmt)
@@ -251,18 +225,11 @@ func validateVersion(ctx context.Context, versions platformapi.VersionInterface,
 	return fmt.Errorf("version %q is not available in channel group %q", version, channelGroup)
 }
 
-// decorateCreateError adds infrastructure guidance only after setup-infra has
-// completed and the subsequent create has an uncertain outcome. In particular,
-// rerunning setup-infra blindly could provision a second set of resources.
-func decorateCreateError(err error, setupInfra bool) error {
+func decorateCreateError(err error) error {
 	if err == nil {
 		return nil
 	}
-	wrapped := fmt.Errorf("creating cluster: %w", err)
-	if setupInfra && platformapi.IsUncertainOutcome(err) {
-		return fmt.Errorf("%w; inspect the cluster and provisioned IAM/network resources before retrying or cleaning up", wrapped)
-	}
-	return wrapped
+	return fmt.Errorf("creating cluster: %w", err)
 }
 
 type buildPayloadOptions struct {
@@ -317,61 +284,6 @@ func buildPayloadFromConfigs(iamConfigFile, networkConfigFile string, opts build
 	}
 
 	return assemblePayload(&iamConfig, &netConfig, opts)
-}
-
-// networkCreateOptions builds the network setup options for --setup-infra.
-// The cluster version is not forwarded: the control-plane-operator owns the
-// worker firewall rule for supported (OpenShift 5.0.0 GA+) payloads.
-func networkCreateOptions(opts buildPayloadOptions) *network.CreateOptions {
-	return &network.CreateOptions{
-		ProjectID: opts.projectID,
-		Region:    opts.region,
-		InfraID:   opts.infraID,
-	}
-}
-
-// iamCreateOptions builds the IAM setup options for --setup-infra. --enable-ingress
-// is forwarded so step 1 creates the ingress-operator service account whose
-// email then enables Ingress in the payload.
-func iamCreateOptions(opts buildPayloadOptions) *iam.CreateOptions {
-	return &iam.CreateOptions{
-		ProjectID:     opts.projectID,
-		InfraID:       opts.infraID,
-		OIDCIssuerURL: opts.issuerURL(),
-		EnableIngress: opts.enableIngress,
-	}
-}
-
-func buildPayloadWithInfraSetup(ctx context.Context, w io.Writer, opts buildPayloadOptions) (*gcpv1.Cluster, error) {
-	if opts.projectID == "" {
-		return nil, fmt.Errorf("--project is required with --setup-infra (or set GCPHCPCTL_PROJECT or project in config)")
-	}
-	logger := logr.FromSlogHandler(slog.NewTextHandler(w, &slog.HandlerOptions{Level: slog.LevelInfo}))
-
-	// One preflight covers both setup steps below; the exported Create* methods
-	// do not re-check (see their doc comments).
-	if err := gcpservices.CheckEnabled(ctx, opts.projectID, logger); err != nil {
-		return nil, err
-	}
-
-	fmt.Fprintln(w, ">>> Step 1: Setup IAM infrastructure")
-	iamOpts := iamCreateOptions(opts)
-	iamOutput, err := iamOpts.CreateIAM(ctx, logger)
-	if err != nil {
-		return nil, fmt.Errorf("IAM setup failed: %w", err)
-	}
-	fmt.Fprintf(w, "  IAM setup complete: %d service accounts created\n", len(iamOutput.ServiceAccounts))
-
-	fmt.Fprintln(w, ">>> Step 2: Setup network infrastructure")
-	networkOpts := networkCreateOptions(opts)
-	networkOutput, err := networkOpts.CreateNetwork(ctx, logger)
-	if err != nil {
-		return nil, fmt.Errorf("network setup failed: %w", err)
-	}
-	fmt.Fprintf(w, "  Network setup complete: VPC=%s, Subnet=%s\n", networkOutput.NetworkName, networkOutput.SubnetName)
-
-	fmt.Fprintln(w, ">>> Step 3: Building cluster payload")
-	return assemblePayload(iamOutput, networkOutput, opts)
 }
 
 func validatePayloadInputs(projectID, region string, iamOutput *iam.CreateOutput, netOutput *network.CreateOutput) error {

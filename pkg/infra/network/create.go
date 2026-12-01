@@ -104,8 +104,7 @@ func (o *CreateOptions) ValidateInputs() error {
 	return nil
 }
 
-// applyDefaults fills in values omitted by programmatic callers (for example
-// cluster create --setup-infra).
+// applyDefaults fills in values omitted by programmatic callers.
 func (o *CreateOptions) applyDefaults() {
 	if o.VPCCidr == "" {
 		o.VPCCidr = DefaultSubnetCIDR

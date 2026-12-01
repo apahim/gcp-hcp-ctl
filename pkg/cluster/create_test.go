@@ -449,23 +449,6 @@ func TestBuildPayloadFromConfigs(t *testing.T) {
 	})
 }
 
-func TestNetworkCreateOptions(t *testing.T) {
-	opts := networkCreateOptions(buildPayloadOptions{
-		projectID: "test-project",
-		region:    "us-central1",
-		infraID:   "test-infra",
-	})
-
-	if opts.ProjectID != "test-project" {
-		t.Errorf("expected project ID %q, got %q", "test-project", opts.ProjectID)
-	}
-	if opts.Region != "us-central1" {
-		t.Errorf("expected region %q, got %q", "us-central1", opts.Region)
-	}
-	if opts.InfraID != "test-infra" {
-		t.Errorf("expected infra ID %q, got %q", "test-infra", opts.InfraID)
-	}
-}
 
 func TestAssemblePayloadIngress(t *testing.T) {
 	const ingressEmail = "test-infra-ingress-op@my-project.iam.gserviceaccount.com"
@@ -686,36 +669,3 @@ func TestNewCreateCmdEnableIngressFlag(t *testing.T) {
 	}
 }
 
-func TestIAMCreateOptions(t *testing.T) {
-	tests := []struct {
-		name          string
-		enableIngress bool
-	}{
-		{name: "When ingress is disabled it should not request the ingress account", enableIngress: false},
-		{name: "When ingress is enabled it should request the ingress account", enableIngress: true},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			opts := iamCreateOptions(buildPayloadOptions{
-				projectID:     "test-project",
-				infraID:       "test-infra",
-				oidcEndpoint:  "https://oidc.example.com",
-				enableIngress: tt.enableIngress,
-			})
-
-			if opts.EnableIngress != tt.enableIngress {
-				t.Errorf("expected iam options EnableIngress %v, got %v", tt.enableIngress, opts.EnableIngress)
-			}
-			if opts.ProjectID != "test-project" {
-				t.Errorf("expected project ID %q, got %q", "test-project", opts.ProjectID)
-			}
-			if opts.InfraID != "test-infra" {
-				t.Errorf("expected infra ID %q, got %q", "test-infra", opts.InfraID)
-			}
-			if opts.OIDCIssuerURL != "https://oidc.example.com/test-infra" {
-				t.Errorf("expected issuer URL to be forwarded, got %q", opts.OIDCIssuerURL)
-			}
-		})
-	}
-}

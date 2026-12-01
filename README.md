@@ -29,28 +29,22 @@ export GCPHCPCTL_REGION=us-central1
 Create, inspect, list, delete, and log in to clusters via the platform API server.
 
 ```bash
-# Create a cluster from pre-provisioned IAM and network configs
-gcphcpctl cluster create my-cluster \
-  --iam-config-file iam-config.json \
-  --network-config-file network-config.json \
-  --version 5.1.0-ec.3 --channel-group candidate
+# Step 1: Create network and IAM resources (customize as needed)
+gcphcpctl network create my-infra-id --project my-project --output-file network-output.json
+gcphcpctl iam create my-infra-id --project my-project --output-file iam-output.json
 
-# Create a cluster with automatic infrastructure provisioning
+# Step 2: Create a cluster using pre-created IAM and network configs
 gcphcpctl cluster create my-cluster \
-  --setup-infra --project my-project \
+  --iam-config-file iam-output.json \
+  --network-config-file network-output.json \
   --version 5.1.0-ec.3 --channel-group candidate
 
 # Enable the cluster Ingress capability (*.apps DNS, default wildcard certificate)
-# iam-config.json must come from 'gcphcpctl iam create --enable-ingress'
+# iam-output.json must come from 'gcphcpctl iam create --enable-ingress'
 gcphcpctl cluster create my-cluster \
-  --iam-config-file iam-config.json \
-  --network-config-file network-config.json \
+  --iam-config-file iam-output.json \
+  --network-config-file network-output.json \
   --version 5.1.0-ec.3 --channel-group candidate --enable-ingress
-
-# Same in one step: create the ingress account during --setup-infra
-gcphcpctl cluster create my-cluster \
-  --setup-infra --project my-project --enable-ingress \
-  --version 5.1.0-ec.3 --channel-group candidate
 
 # Dry run (show payload without creating)
 gcphcpctl cluster create my-cluster \
@@ -201,9 +195,7 @@ changes successful result output, not this error contract. Failed commands exit
 non-zero.
 
 If a create fails and its outcome is uncertain, inspect the resource before
-retrying. For `cluster create --setup-infra`, inspect the cluster **and** the
-provisioned IAM/network resources before retrying or cleaning up; repeating
-setup blindly may provision another set of resources.
+retrying.
 
 ### API tracing and verbosity
 
@@ -294,10 +286,9 @@ Create and destroy Workload Identity Federation (WIF) infrastructure for
 HyperShift clusters, including WIF pools, OIDC providers, and Google Service
 Accounts with IAM role bindings.
 
-`iam create`, `network create`, and `cluster create --setup-infra` verify up
-front that the Google Cloud services they depend on are enabled in the target
-project, and fail fast with the `gcloud services enable` command to run
-otherwise. Every checked service is one whose disablement demonstrably breaks
+`iam create` and `network create` verify up front that the Google Cloud services
+they depend on are enabled in the target project, and fail fast with the
+`gcloud services enable` command to run otherwise. Every checked service is one whose disablement demonstrably breaks
 the platform:
 
 - `iamcredentials.googleapis.com` — not called by the CLI itself, but by the
@@ -372,10 +363,9 @@ publishes the `*.apps` Cloud DNS records and the platform stages the default
 wildcard certificate via ACME DNS-01 delegation. `ingressEmail` is immutable, so
 Ingress cannot be turned on after cluster creation.
 
-In config-file mode, the presence of `serviceAccounts.ingress-op` decides whether
+The presence of `serviceAccounts.ingress-op` in the IAM config decides whether
 Ingress is enabled; `--enable-ingress` only asserts that the account is there and
-fails otherwise. With `--setup-infra`, `--enable-ingress` creates the account and
-enables Ingress in one step.
+fails otherwise.
 
 Role definitions live in `pkg/infra/iam/iam-bindings.json`. The `ingress-op` entry
 matches [openshift/hypershift#9958](https://github.com/openshift/hypershift/pull/9958)
@@ -505,7 +495,8 @@ values in the config file.
 gcphcpctl regions list --env integration
 gcphcpctl cluster list --region us-central1 --env integration
 gcphcpctl cluster create my-cluster --region us-central1 --env integration \
-  --version 5.0.0 --setup-infra --project my-project
+  --iam-config-file iam-output.json --network-config-file network-output.json \
+  --version 5.0.0 --project my-project
 ```
 
 | Flag | Env Var | Config Key | Description |
@@ -617,9 +608,10 @@ compatibility and vulnerability review.
 The CLI has the following command categories:
 
 - **Cluster lifecycle commands** (`cluster`): Create, inspect, list, delete, and
-  login to clusters via the platform API server. The `cluster create` flow supports
-  two modes: assembling from pre-provisioned IAM and network config files, or
-  automatic infrastructure provisioning via `--setup-infra`. The `cluster login`
+  login to clusters via the platform API server. The `cluster create` flow
+  requires pre-provisioned IAM and network config files from `gcphcpctl iam create`
+  and `gcphcpctl network create`. This ensures customers retain full control over
+  network topology, CIDR ranges, and connectivity. The `cluster login`
   command configures a kubeconfig context with gcloud exec-based authentication
   by resolving the cluster's API endpoint from the platform API status data. Cluster
   lookup supports both name and ID.
