@@ -429,14 +429,28 @@ the flag the payload omits `ingressEmail` and Ingress stays disabled.
 creation — pass `--enable-ingress` at create time if you may want it; the
 infrastructure cost is nil either way.
 
-`pkg/infra/iam/iam-bindings.json` remains the naming source for `iam destroy`
-teardown; the catalog-driven `iam create` renders roles from the release's
-WIFConfigTemplate contract. The `ingress-op` entry matches
+`iam destroy` is catalog-aware in its naming: the installation's resources
+carry the contract-rendered names (the `ingress-op` entry matches
 [openshift/hypershift#9958](https://github.com/openshift/hypershift/pull/9958)
-exactly; `iam destroy` always cleans it up, whether or not it was created.
+exactly), so the optional ingress account is cleaned up whether or not it was
+created; missing resources are tolerated.
 
-`iam destroy` deletes every definition, including the optional ingress account,
-whether or not it was created; missing service accounts are tolerated.
+`iam destroy` is CR-less by design: the control plane needs this IAM to tear
+down its own resources, so the documented flow is cluster-delete first, `iam
+destroy` last — by which time the Cluster (and its CR) is always gone. The
+installation is discovered from the infra ID alone as the namespace closure:
+its custom roles, component service accounts, workload identity pools and
+providers, the project bindings on its roles, and its members on the shared
+worker service account. Matching is boundary-aware, so an installation whose
+infra ID is a prefix of another's never matches the other's resources. The
+found set is shown in full and must be confirmed before anything is removed.
+Removal is convergent (re-running completes the remainder) and ordered:
+project bindings, this installation's members on the shared worker account,
+the component accounts, the providers, the pools, and the custom roles last.
+The shared worker service account itself is never deleted — sibling
+installations in the same project keep their grants. Exit codes: `0`
+destroyed (or nothing to destroy), `1` aborted at the confirmation, `2`
+error.
 
 ### Network Infrastructure for Hosted Clusters (`network`)
 

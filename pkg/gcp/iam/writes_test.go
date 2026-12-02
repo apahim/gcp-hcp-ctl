@@ -124,3 +124,32 @@ func TestUpdateProjectRoleError(t *testing.T) {
 		t.Fatalf("error: %v", err)
 	}
 }
+
+// TestDeleteProjectRole checks the delete path targets the role at its
+// project-scoped resource path.
+func TestDeleteProjectRole(t *testing.T) {
+	client := newReadsTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodDelete || r.URL.Path != "/v1/projects/test-project/roles/hcp_616263_r" {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"name":"projects/test-project/roles/hcp_616263_r","deleted":true,"etag":"deleted"}`)
+	})
+	if err := client.DeleteProjectRole(t.Context(), "hcp_616263_r"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestDeleteProjectRoleError checks auth wrapping keeps the role ID.
+func TestDeleteProjectRoleError(t *testing.T) {
+	client := newReadsTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		fmt.Fprint(w, `{"error":{"code":403,"message":"caller lacks permission"}}`)
+	})
+	err := client.DeleteProjectRole(t.Context(), "hcp_616263_r")
+	if err == nil || !strings.Contains(err.Error(), "permission denied") || !strings.Contains(err.Error(), "deleting custom role hcp_616263_r") {
+		t.Fatalf("error: %v", err)
+	}
+}

@@ -1,0 +1,187 @@
+package iam
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/go-logr/logr"
+
+	gcpiam "github.com/openshift-online/gcp-hcp-ctl/pkg/gcp/iam"
+	iamv1 "google.golang.org/api/iam/v1"
+)
+
+// teardownClient is the cloud seam of teardown: the discovery reads plus
+// the removal writes. *gcpiam.Client is the only production implementation.
+type teardownClient interface {
+	discoverClient
+	RemoveProjectRoleGrants(ctx context.Context, grants []gcpiam.ProjectRoleGrant) (map[string][]string, error)
+	SetServiceAccountIAMPolicy(ctx context.Context, resource string, policy *iamv1.Policy) error
+	DeleteServiceAccount(ctx context.Context, resource string) error
+	DeleteWorkloadIdentityProvider(ctx context.Context, resource string) error
+	DeleteWorkloadIdentityPool(ctx context.Context, resource string) error
+	DeleteProjectRole(ctx context.Context, roleID string) error
+}
+
+// RemovedResource records one removed item.
+type RemovedResource struct {
+	// Kind is the resource kind (customRole, serviceAccount, provider,
+	// workloadIdentityPool, projectBinding, workerGrant).
+	Kind string `json:"kind"`
+	// ID is the resource identifier.
+	ID string `json:"id"`
+}
+
+// TeardownResult is the teardown outcome: the manifest that was confirmed
+// and everything that was removed.
+type TeardownResult struct {
+	// Manifest is the confirmed found set.
+	Manifest *TeardownManifest `json:"manifest"`
+	// Removed lists every removed resource, in removal order.
+	Removed []RemovedResource `json:"removed"`
+}
+
+// RunTeardown removes a confirmed manifest in dependency order:
+// project bindings first, then the installation's members on the shared
+// worker account, then the component accounts, the providers, the pools,
+// and the custom roles last — the bindings referencing them are already
+// gone. Every step tolerates not-found (the run is convergent: re-running
+// after a partial failure completes the remainder) and a failure does not
+// stop the remaining steps; all errors are reported together at the end.
+//
+// The shared worker service account is never deleted: only this
+// installation's members are stripped from its policy, so sibling
+// installations in the same project keep working.
+func RunTeardown(ctx context.Context, cloud teardownClient, manifest *TeardownManifest, logger logr.Logger) (*TeardownResult, error) {
+	result := &TeardownResult{Manifest: manifest}
+	var failures []error
+
+	// 1. Project bindings on the installation roles, in one policy update.
+	var grants []gcpiam.ProjectRoleGrant
+	for _, binding := range manifest.ProjectBindings {
+		for _, member := range binding.Members {
+			grants = append(grants, gcpiam.ProjectRoleGrant{Member: member, Roles: []string{binding.Role}})
+		}
+	}
+	if len(grants) > 0 {
+		if _, err := cloud.RemoveProjectRoleGrants(ctx, grants); err != nil {
+			failures = append(failures, fmt.Errorf("removing project role bindings: %w", err))
+		} else {
+			for _, binding := range manifest.ProjectBindings {
+				result.Removed = append(result.Removed, RemovedResource{Kind: "projectBinding", ID: binding.Role})
+			}
+		}
+	}
+
+	// 2. This installation's members on the shared worker account.
+	if len(manifest.WorkerGrantMembers) > 0 {
+		removed, err := stripWorkerMembers(ctx, cloud, manifest)
+		if err != nil {
+			failures = append(failures, err)
+		} else {
+			result.Removed = append(result.Removed, removed...)
+		}
+	}
+
+	// 3. The component service accounts. Their IAM policies (the WIF
+	// bindings) vanish with them.
+	for _, email := range manifest.ServiceAccounts {
+		resource := fmt.Sprintf("projects/%s/serviceAccounts/%s", manifest.ProjectID, email)
+		if err := cloud.DeleteServiceAccount(ctx, resource); err != nil {
+			if !isNotFoundError(err) {
+				failures = append(failures, fmt.Errorf("deleting service account %s: %w", email, err))
+				continue
+			}
+			logger.Info("Service account already gone", "email", email)
+		}
+		result.Removed = append(result.Removed, RemovedResource{Kind: "serviceAccount", ID: email})
+	}
+
+	// 4. The providers, then the pools that hold them.
+	for _, pool := range manifest.Pools {
+		poolResource := fmt.Sprintf("projects/%s/locations/global/workloadIdentityPools/%s", manifest.ProjectID, pool.ID)
+		for _, provider := range pool.Providers {
+			if err := cloud.DeleteWorkloadIdentityProvider(ctx, poolResource+"/providers/"+provider); err != nil {
+				if !isNotFoundError(err) {
+					failures = append(failures, fmt.Errorf("deleting provider %s: %w", provider, err))
+					continue
+				}
+				logger.Info("Provider already gone", "provider", provider)
+			}
+			result.Removed = append(result.Removed, RemovedResource{Kind: "provider", ID: provider})
+		}
+		if err := cloud.DeleteWorkloadIdentityPool(ctx, poolResource); err != nil {
+			if !isNotFoundError(err) {
+				failures = append(failures, fmt.Errorf("deleting workload identity pool %s: %w", pool.ID, err))
+				continue
+			}
+			logger.Info("Pool already gone", "pool", pool.ID)
+		}
+		result.Removed = append(result.Removed, RemovedResource{Kind: "workloadIdentityPool", ID: pool.ID})
+	}
+
+	// 5. The custom roles, last: the bindings referencing them are gone.
+	for _, id := range manifest.Roles {
+		if err := cloud.DeleteProjectRole(ctx, id); err != nil {
+			if !isNotFoundError(err) {
+				failures = append(failures, fmt.Errorf("deleting custom role %s: %w", id, err))
+				continue
+			}
+			logger.Info("Custom role already gone", "role", id)
+		}
+		result.Removed = append(result.Removed, RemovedResource{Kind: "customRole", ID: id})
+	}
+
+	if len(failures) > 0 {
+		return result, errors.Join(failures...)
+	}
+	return result, nil
+}
+
+// stripWorkerMembers removes exactly this installation's members from the
+// shared worker account's actAs binding. The policy is re-read at removal
+// time so grants that changed since discovery are preserved; only the
+// confirmed members are stripped, and sibling installations' members are
+// untouched. The worker account itself is never deleted.
+func stripWorkerMembers(ctx context.Context, cloud teardownClient, manifest *TeardownManifest) ([]RemovedResource, error) {
+	resource := fmt.Sprintf("projects/%s/serviceAccounts/%s", manifest.ProjectID, manifest.WorkerServiceAccount)
+	policy, err := cloud.GetServiceAccountIAMPolicy(ctx, resource)
+	if err != nil {
+		if isNotFoundError(err) {
+			// The account is gone; its grants vanished with it.
+			return nil, nil
+		}
+		return nil, fmt.Errorf("reading worker service-account IAM policy: %w", err)
+	}
+	if policy == nil {
+		return nil, nil
+	}
+	targets := make(map[string]bool, len(manifest.WorkerGrantMembers))
+	for _, member := range manifest.WorkerGrantMembers {
+		targets[member] = true
+	}
+	var removed []RemovedResource
+	changed := false
+	for _, binding := range policy.Bindings {
+		if binding.Role != workerActAsRole {
+			continue
+		}
+		kept := binding.Members[:0]
+		for _, member := range binding.Members {
+			if targets[member] {
+				changed = true
+				removed = append(removed, RemovedResource{Kind: "workerGrant", ID: member})
+				continue
+			}
+			kept = append(kept, member)
+		}
+		binding.Members = kept
+	}
+	if !changed {
+		return nil, nil
+	}
+	if err := cloud.SetServiceAccountIAMPolicy(ctx, resource, policy); err != nil {
+		return nil, fmt.Errorf("stripping this installation's members from the worker service account: %w", err)
+	}
+	return removed, nil
+}

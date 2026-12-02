@@ -177,3 +177,8 @@ func (r *Receipt) flush(status string, write func(*Receipt) error, logger logr.L
 		logger.Error(err, "Failed to write receipt")
 	}
 }
+
+// IngressServiceAccountName is the component name of the optional
+// ingress-operator service account. Its email in a create output enables the
+// cluster Ingress capability.
+const IngressServiceAccountName = "ingress-op"

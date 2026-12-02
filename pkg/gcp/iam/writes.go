@@ -56,3 +56,14 @@ func roleIDFromName(name string) string {
 	}
 	return name
 }
+
+// DeleteProjectRole soft-deletes a project-level custom role by ID. Deleted
+// names stay reserved until Google purges them; they are never undeleted
+// automatically.
+func (c *Client) DeleteProjectRole(ctx context.Context, roleID string) error {
+	name := fmt.Sprintf("projects/%s/roles/%s", c.ProjectID, roleID)
+	if _, err := c.iamService.Projects.Roles.Delete(name).Context(ctx).Do(); err != nil {
+		return wrapAuthError(fmt.Sprintf("deleting custom role %s", roleID), err)
+	}
+	return nil
+}
