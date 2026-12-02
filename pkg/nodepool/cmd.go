@@ -42,6 +42,14 @@ func NewNodePoolCmd(effective *config.Config) *cobra.Command {
 					return err
 				}
 			}
+			// A create preview only needs the resolved flags/configuration, not
+			// discovery, credentials, or a Platform API client.
+			if cmd.Name() == "create" {
+				dryRun, _ := cmd.Flags().GetBool("dry-run")
+				if dryRun {
+					return nil
+				}
+			}
 			info, err := discovery.NewResolver().Region(cmd.Context(), effective)
 			if err != nil {
 				return err

@@ -533,10 +533,15 @@ with `--enable-ingress`. They do not construct Google Cloud clients or write
 `--output-file`. IAM still resolves its issuer as usual; an explicit issuer URL
 or JWKS file avoids endpoint discovery for that command.
 
-Node-pool dry runs print the request without submitting it. The existing
-`cluster create --dry-run` is unchanged and still needs IAM/network config files
-and the existing endpoint/version lookups. Command setup may discover platform
-endpoints; dry run is not a live readiness or server-admission check.
+Node-pool dry runs print the request without resolving platform endpoints,
+loading credentials, or constructing an API client. Default text output includes
+a banner and JSON; `--output json` or `--output yaml` emits only the resource so
+it can be parsed or redirected to a file. Existing local input and configuration
+validation still applies.
+
+The existing `cluster create --dry-run` is unchanged and still needs IAM/network
+config files and the existing endpoint/version lookups. Dry run is not a live
+readiness or server-admission check.
 
 Previews do not verify billing, enabled APIs, quotas, permissions, existing
 resource names, or actual capacity. Normal creation retains its existing API

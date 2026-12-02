@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,7 +16,9 @@ import (
 	"time"
 
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/httpdebug"
+	gcpv1 "github.com/openshift-online/gecko/platform-api/api/public/v1"
 	"github.com/spf13/cobra"
+	"sigs.k8s.io/yaml"
 )
 
 func childCommand(t *testing.T, parent *cobra.Command, name string) *cobra.Command {
@@ -500,5 +503,73 @@ func TestLoadConfigUpdatesPersistentOutputFlag(t *testing.T) {
 	}
 	if got := root.PersistentFlags().Lookup("output").Value.String(); got != "yaml" {
 		t.Errorf("persistent output flag = %q, want yaml", got)
+	}
+}
+
+func TestNodePoolDryRunThroughRoot(t *testing.T) {
+	for _, tc := range []struct {
+		name, format, config, wantErr string
+		dryRun                        bool
+	}{
+		{name: "text preview without endpoints", format: "text", dryRun: true},
+		// Any attempted discovery with this environment fails locally, so the
+		// test cannot accidentally make a network request.
+		{name: "JSON preview skips discovery", format: "json", config: "region: us-east1\nenvironment: invalid environment\n", dryRun: true},
+		{name: "YAML preview skips discovery", format: "yaml", config: "region: us-east1\nenvironment: invalid environment\n", dryRun: true},
+		{name: "normal create still resolves endpoints", format: "text", config: "region: us-east1\nenvironment: invalid environment\n", wantErr: "invalid env"},
+		{name: "parent configuration errors are preserved", format: "json", config: "output: [\n", dryRun: true, wantErr: "parsing config"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, name := range []string{"GCPHCPCTL_PROJECT", "GCPHCPCTL_REGION", "GCPHCPCTL_ENVIRONMENT", "GCPHCPCTL_API_ENDPOINT", "GCPHCPCTL_OIDC_ENDPOINT", "GCPHCPCTL_OUTPUT", "GCPHCPCTL_VERBOSITY"} {
+				t.Setenv(name, "")
+			}
+			dir := t.TempDir()
+			t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", filepath.Join(dir, "no-credentials.json"))
+			path := filepath.Join(dir, "config.yaml")
+			if err := os.WriteFile(path, []byte(tc.config), 0600); err != nil {
+				t.Fatal(err)
+			}
+			root := newRootCmd()
+			var out, stderr bytes.Buffer
+			root.SetOut(&out)
+			root.SetErr(&stderr)
+			root.SetArgs([]string{"nodepool", "create", "workers", "--project", "my-project", "--config", path, "--cluster", "my-cluster", "--zone", "us-east1-b", "--subnet", "my-subnet", "--version", "5.0.0", "--replicas", "3", "--dry-run=" + fmt.Sprint(tc.dryRun), "--output", tc.format})
+			err := root.Execute()
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) || out.Len() != 0 {
+					t.Fatalf("error=%v output=%q, want %q", err, out.String(), tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("dry run failed: %v (stderr: %s)", err, stderr.String())
+			}
+			if stderr.Len() != 0 {
+				t.Fatalf("unexpected setup output: %s", stderr.String())
+			}
+			body := out.Bytes()
+			if tc.format == "text" {
+				header, payload, ok := strings.Cut(out.String(), "\n")
+				if !ok || !strings.Contains(header, "would POST") {
+					t.Fatalf("missing preview banner: %s", out.String())
+				}
+				body = []byte(payload)
+			} else if strings.Contains(out.String(), "Dry run") {
+				t.Fatalf("banner in structured output: %s", out.String())
+			}
+			if tc.format == "yaml" {
+				body, err = yaml.YAMLToJSON(body)
+				if err != nil {
+					t.Fatalf("invalid YAML: %v", err)
+				}
+			}
+			var pool gcpv1.NodePool
+			if err := json.Unmarshal(body, &pool); err != nil {
+				t.Fatalf("invalid preview: %v\n%s", err, body)
+			}
+			if pool.Kind != "NodePool" || pool.APIVersion != "gcp.managed.openshift.io/v1" || pool.Name != "workers" || pool.Spec.ClusterID != "my-cluster" || pool.Spec.NodeCount == nil || *pool.Spec.NodeCount != 3 {
+				t.Fatalf("unexpected preview: %+v", pool)
+			}
+		})
 	}
 }
