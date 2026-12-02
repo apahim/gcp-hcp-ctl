@@ -65,6 +65,30 @@ func (c *Client) GetProjectRole(ctx context.Context, roleID string) (*iam.Role, 
 	return role, nil
 }
 
+// ListServiceAccounts lists every service account in the configured project.
+// Destroy's namespace discovery uses it to find the installation's component
+// accounts by their infra-ID prefix.
+func (c *Client) ListServiceAccounts(ctx context.Context) ([]*iam.ServiceAccount, error) {
+	parent := fmt.Sprintf("projects/%s", c.ProjectID)
+	var accounts []*iam.ServiceAccount
+	pageToken := ""
+	for {
+		call := c.iamService.Projects.ServiceAccounts.List(parent)
+		if pageToken != "" {
+			call = call.PageToken(pageToken)
+		}
+		page, err := call.Context(ctx).Do()
+		if err != nil {
+			return nil, wrapAuthError("listing project service accounts", err)
+		}
+		accounts = append(accounts, page.Accounts...)
+		if page.NextPageToken == "" {
+			return accounts, nil
+		}
+		pageToken = page.NextPageToken
+	}
+}
+
 // QueryTestablePermissions returns every permission testable on the
 // configured project, keyed by permission name, with each permission's
 // custom-role support classification preserved. Pagination is bounded to the

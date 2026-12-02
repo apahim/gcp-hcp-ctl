@@ -197,3 +197,40 @@ func TestCustomRoleSupport(t *testing.T) {
 		})
 	}
 }
+
+// TestListServiceAccounts checks the project-scoped listing paginates until
+// the token runs out and returns every account.
+func TestListServiceAccounts(t *testing.T) {
+	calls := 0
+	client := newReadsTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/projects/test-project/serviceAccounts" {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		want := ""
+		if calls > 1 {
+			want = "page-2"
+			if got := r.URL.Query().Get("pageToken"); got != want {
+				t.Errorf("pageToken = %q, want %q", got, want)
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if calls == 1 {
+			fmt.Fprint(w, `{"accounts":[{"name":"projects/test-project/serviceAccounts/hcp-abc-r@test-project.iam.gserviceaccount.com","email":"hcp-abc-r@test-project.iam.gserviceaccount.com","uniqueId":"u1"}],"nextPageToken":"page-2"}`)
+			return
+		}
+		fmt.Fprint(w, `{"accounts":[{"name":"projects/test-project/serviceAccounts/123456789-compute@developer.gserviceaccount.com","email":"123456789-compute@developer.gserviceaccount.com","uniqueId":"u2"}]}`)
+	})
+	accounts, err := client.ListServiceAccounts(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 {
+		t.Fatalf("calls = %d, want 2", calls)
+	}
+	if len(accounts) != 2 || accounts[0].Email != "hcp-abc-r@test-project.iam.gserviceaccount.com" || accounts[1].UniqueId != "u2" {
+		t.Fatalf("accounts: %+v", accounts)
+	}
+}
