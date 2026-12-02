@@ -225,37 +225,25 @@ func (e *expectedState) add(rendered *plan.Plan) {
 // the expectation from the pinned contract applications, reads actual cloud
 // state and reports the drift. It never writes.
 func (o *VerifyOptions) Run(ctx context.Context, clusters clusterGetter, templates wifconfigtemplate.TemplateReader, cloud verifyClient) (*Verification, error) {
-	cluster, err := clusters.Get(ctx, platformapi.NamespaceForProject(o.ProjectID), o.ClusterName)
+	cluster, worker, projectNumber, err := readInstallation(ctx, clusters, o.ProjectID, o.ClusterName)
 	if err != nil {
-		return nil, fmt.Errorf("reading cluster %s: %w", o.ClusterName, err)
-	}
-	gcp := cluster.Spec.Platform.GCP
-	if gcp == nil {
-		return nil, fmt.Errorf("cluster %s has no GCP platform spec", o.ClusterName)
-	}
-	if gcp.IAM == nil || len(gcp.IAM.TemplateApplications) == 0 {
-		return nil, fmt.Errorf("cluster %s has no catalog-driven IAM application; there is nothing to verify — 'iam create' installs a contract and 'cluster create --iam-config-file' records it", o.ClusterName)
-	}
-	if gcp.ProjectID != o.ProjectID {
-		return nil, fmt.Errorf("cluster %s lives in project %s, not %s; verify with the cluster's project", o.ClusterName, gcp.ProjectID, o.ProjectID)
-	}
-	if cluster.Spec.InfraID == "" {
-		return nil, fmt.Errorf("cluster %s has no infra ID", o.ClusterName)
-	}
-	if cluster.Spec.IssuerURL == "" {
-		return nil, fmt.Errorf("cluster %s has no OIDC issuer URL", o.ClusterName)
-	}
-
-	worker := gcp.IAM.WorkerServiceAccount
-	projectNumber, err := projectNumberOfWorker(worker)
-	if err != nil {
-		return nil, fmt.Errorf("cluster %s: %w", o.ClusterName, err)
+		return nil, err
 	}
 
 	// Render the expectation from every pinned application. Each template is
 	// re-fetched and its exact name/UID/digest pin verified, so a catalog that
 	// no longer serves what the cluster asserts fails instead of verifying
 	// against different content.
+	renders, err := renderPinned(ctx, templates, plan.Input{
+		ProjectID:            o.ProjectID,
+		ProjectNumber:        projectNumber,
+		InfraID:              cluster.Spec.InfraID,
+		WorkerServiceAccount: worker,
+		OIDCIssuerURL:        cluster.Spec.IssuerURL,
+	}, cluster.Spec.Platform.GCP.IAM.TemplateApplications, o.ClusterName)
+	if err != nil {
+		return nil, err
+	}
 	expected := newExpectedState()
 	verification := &Verification{
 		Cluster:       o.ClusterName,
@@ -263,26 +251,8 @@ func (o *VerifyOptions) Run(ctx context.Context, clusters clusterGetter, templat
 		ProjectID:     o.ProjectID,
 		ProjectNumber: projectNumber,
 	}
-	for _, application := range gcp.IAM.TemplateApplications {
-		template, err := templates.Get(ctx, application.Name)
-		if err != nil {
-			return nil, fmt.Errorf("reading contract %s: %w", application.Name, err)
-		}
-		if err := wifconfigtemplate.VerifyReference(template, application); err != nil {
-			return nil, fmt.Errorf("cluster %s pins contract %s: %w", o.ClusterName, application.Name, err)
-		}
-		rendered, err := plan.Build(template.Spec, plan.Input{
-			ProjectID:            o.ProjectID,
-			ProjectNumber:        projectNumber,
-			InfraID:              cluster.Spec.InfraID,
-			WorkerServiceAccount: worker,
-			OIDCIssuerURL:        cluster.Spec.IssuerURL,
-			SourceReference:      application,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("rendering contract %s: %w", application.Name, err)
-		}
-		expected.add(rendered)
+	for _, application := range cluster.Spec.Platform.GCP.IAM.TemplateApplications {
+		expected.add(renders[application.Name])
 		verification.Applications = append(verification.Applications, ApplicationVerification{
 			Name:     application.Name,
 			UID:      application.UID,
@@ -299,6 +269,65 @@ func (o *VerifyOptions) Run(ctx context.Context, clusters clusterGetter, templat
 	o.checkWiring(verification, cluster, expected, projectNumber)
 	verification.InSync = verification.DriftCount() == 0
 	return verification, nil
+}
+
+// readInstallation reads the Cluster and validates the installation context
+// every catalog-driven IAM command needs: a GCP platform spec, a
+// catalog-driven IAM application list, the caller's project, an infra ID, an
+// OIDC issuer and the exact default Compute worker service account.
+func readInstallation(ctx context.Context, clusters clusterGetter, projectID, clusterName string) (*gcpv1.Cluster, string, string, error) {
+	cluster, err := clusters.Get(ctx, platformapi.NamespaceForProject(projectID), clusterName)
+	if err != nil {
+		return nil, "", "", fmt.Errorf("reading cluster %s: %w", clusterName, err)
+	}
+	gcp := cluster.Spec.Platform.GCP
+	if gcp == nil {
+		return nil, "", "", fmt.Errorf("cluster %s has no GCP platform spec", clusterName)
+	}
+	if gcp.IAM == nil || len(gcp.IAM.TemplateApplications) == 0 {
+		return nil, "", "", fmt.Errorf("cluster %s has no catalog-driven IAM application; there is nothing to verify — 'iam create' installs a contract and 'cluster create --iam-config-file' records it", clusterName)
+	}
+	if gcp.ProjectID != projectID {
+		return nil, "", "", fmt.Errorf("cluster %s lives in project %s, not %s; use the cluster's project", clusterName, gcp.ProjectID, projectID)
+	}
+	if cluster.Spec.InfraID == "" {
+		return nil, "", "", fmt.Errorf("cluster %s has no infra ID", clusterName)
+	}
+	if cluster.Spec.IssuerURL == "" {
+		return nil, "", "", fmt.Errorf("cluster %s has no OIDC issuer URL", clusterName)
+	}
+	worker := gcp.IAM.WorkerServiceAccount
+	projectNumber, err := projectNumberOfWorker(worker)
+	if err != nil {
+		return nil, "", "", fmt.Errorf("cluster %s: %w", clusterName, err)
+	}
+	return cluster, worker, projectNumber, nil
+}
+
+// renderPinned re-fetches and verifies each pinned contract and renders it
+// with the installation inputs. Each template's exact name/UID/digest pin is
+// verified, so a catalog that no longer serves what the cluster asserts
+// fails instead of rendering different content. The renders are indexed by
+// contract name.
+func renderPinned(ctx context.Context, templates wifconfigtemplate.TemplateReader, base plan.Input, applications []gcpv1.WIFConfigTemplateReference, clusterName string) (map[string]*plan.Plan, error) {
+	renders := make(map[string]*plan.Plan, len(applications))
+	for _, application := range applications {
+		template, err := templates.Get(ctx, application.Name)
+		if err != nil {
+			return nil, fmt.Errorf("reading contract %s: %w", application.Name, err)
+		}
+		if err := wifconfigtemplate.VerifyReference(template, application); err != nil {
+			return nil, fmt.Errorf("cluster %s pins contract %s: %w", clusterName, application.Name, err)
+		}
+		input := base
+		input.SourceReference = application
+		rendered, err := plan.Build(template.Spec, input)
+		if err != nil {
+			return nil, fmt.Errorf("rendering contract %s: %w", application.Name, err)
+		}
+		renders[application.Name] = rendered
+	}
+	return renders, nil
 }
 
 // checkWorker verifies the exact default Compute worker account exists and

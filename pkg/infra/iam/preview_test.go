@@ -119,6 +119,16 @@ func (f *fakePreviewCloud) GetServiceAccountByEmail(_ context.Context, email str
 	return &iamv1.ServiceAccount{Email: email, UniqueId: "unique-" + email}, nil
 }
 
+// GetProjectRole serves one role from the fake list by role ID.
+func (f *fakePreviewCloud) GetProjectRole(_ context.Context, id string) (*iamv1.Role, error) {
+	for _, role := range f.roles {
+		if roleID(role.Name) == id {
+			return role, nil
+		}
+	}
+	return nil, &googleapi.Error{Code: 404, Message: "not found"}
+}
+
 func (f *fakePreviewCloud) ListProjectRoles(_ context.Context) ([]*iamv1.Role, error) {
 	if f.roleListErr != nil {
 		return nil, f.roleListErr

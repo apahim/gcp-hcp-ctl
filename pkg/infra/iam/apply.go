@@ -52,10 +52,22 @@ func apply(ctx context.Context, preview *Preview, cloud applyClient, receipt *Re
 }
 
 // applyRoles creates the planned custom roles that preflight classified as
-// CREATE. Existing matching roles are recorded as preexisting.
+// CREATE. Existing matching roles are recorded as preexisting; roles
+// classified EXISTS-SUBSET (update path: an earlier application's union) are
+// grown to the planned permission set.
 func applyRoles(ctx context.Context, preview *Preview, cloud applyClient, receipt *Receipt, logger logr.Logger) error {
 	statuses := roleStatuses(preview)
 	for _, role := range preview.Plan.CustomRoles {
+		if statuses[role.ID] == ResourceExistsSubset {
+			current, err := cloud.GetProjectRole(ctx, role.ID)
+			if err != nil {
+				return fmt.Errorf("reading existing custom role %s: %w", role.ID, err)
+			}
+			if err := convergeRole(ctx, cloud, preview.ProjectID, role, current, receipt, logger); err != nil {
+				return err
+			}
+			continue
+		}
 		if statuses[role.ID] != ResourceCreate {
 			receipt.record(ReceiptCustomRole, role.ID, ReceiptPreexisting, "")
 			continue

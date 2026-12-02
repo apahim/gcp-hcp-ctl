@@ -26,6 +26,12 @@ const (
 	// ResourceExistsMatches means the resource exists with exactly the
 	// planned content.
 	ResourceExistsMatches ResourceStatus = "EXISTS-MATCHES"
+	// ResourceExistsSubset means the resource exists with a strict subset of
+	// the planned content: a custom role whose permissions are the union of
+	// earlier contract applications and will be grown to the planned set.
+	// Update-path only; the create path classifies the same state as a
+	// collision and blocks.
+	ResourceExistsSubset ResourceStatus = "EXISTS-SUBSET"
 	// ResourceExistsUnowned means the resource exists but ownership cannot be
 	// proven without an installation journal. Informational in preview; the
 	// block happens at confirm time.
@@ -41,6 +47,7 @@ const (
 type previewClient interface {
 	GetProjectNumber(ctx context.Context) (int64, error)
 	GetServiceAccountByEmail(ctx context.Context, email string) (*iamv1.ServiceAccount, error)
+	GetProjectRole(ctx context.Context, roleID string) (*iamv1.Role, error)
 	ListProjectRoles(ctx context.Context) ([]*iamv1.Role, error)
 	QueryTestablePermissions(ctx context.Context) (map[string]iamv1.Permission, error)
 	GetWorkloadIdentityPool(ctx context.Context, resource string) (*iamv1.WorkloadIdentityPool, error)
