@@ -66,11 +66,12 @@ Use 'gcphcpctl iam create' and 'gcphcpctl network create' to provision
 the required resources first. This gives you full control over network
 topology, CIDR ranges, and connectivity to on-premises networks.
 
-The cluster Ingress capability is enabled only when the IAM config carries an
-ingress-operator service account (serviceAccounts.ingress-op), which
-'gcphcpctl iam create --enable-ingress' adds to its output. The --enable-ingress
-flag asserts the account is present and fails otherwise. Without the account
-the ingressEmail field is omitted and Ingress stays disabled.`,
+The cluster Ingress capability is opt-in at creation time only: the IAM
+receipt always carries the ingress-operator service account (the catalog
+contract includes the ingress-op component), and passing --enable-ingress
+asserts it is present and wires ingressEmail into the cluster. Without the
+flag the field is omitted and Ingress stays disabled; it cannot be enabled
+after the cluster exists.`,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 {
 				return fmt.Errorf("cluster name is required\n\nUsage: %s", cmd.UseLine())
@@ -85,7 +86,7 @@ the ingressEmail field is omitted and Ingress stays disabled.`,
 
 	cmd.Flags().StringVar(&opts.iamConfigFile, "iam-config-file", "", "Path to IAM config JSON from 'gcphcpctl iam create' (required)")
 	cmd.Flags().StringVar(&opts.networkConfigFile, "network-config-file", "", "Path to network config JSON from 'gcphcpctl network create' (required)")
-	cmd.Flags().BoolVar(&opts.enableIngress, "enable-ingress", false, "Enable the cluster Ingress capability; needs serviceAccounts.ingress-op in the IAM config, created with 'iam create --enable-ingress'")
+	cmd.Flags().BoolVar(&opts.enableIngress, "enable-ingress", false, "Enable the cluster Ingress capability (the IAM receipt already carries the ingress-op account); cannot be enabled after creation")
 	cmd.Flags().StringVar(&opts.endpointAccess, "endpoint-access", "PublicAndPrivate", "API server endpoint access: Private or PublicAndPrivate")
 	cmd.Flags().StringVar(&opts.version, "version", "", "OCP version (e.g. 5.0.0)")
 	cmd.Flags().StringVar(&opts.channelGroup, "channel-group", "stable", "Release channel group")

@@ -54,7 +54,7 @@ gcphcpctl cluster create my-cluster \
 gcphcpctl cluster create my-cluster \
   --iam-config-file receipt.json \
   --network-config-file network-output.json \
-  --dry-run
+  --version 5.1.0-ec.3 --dry-run
 
 # Get a cluster by name or ID
 gcphcpctl cluster get my-cluster

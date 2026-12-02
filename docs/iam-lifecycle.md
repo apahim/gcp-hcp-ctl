@@ -34,9 +34,10 @@ gcphcpctl wifconfigtemplate list
 gcphcpctl wifconfigtemplate get <contract-name>
 ```
 
-`wifconfigtemplate get` is a free preview of the plan: it shows every custom
-role and permission, component service account and grant the contract will
-create in your project, before anything is written. A release whose
+`wifconfigtemplate get` is a free preview of the plan: text mode summarizes
+each custom role with its permission count; pass `-o yaml` or `-o json` for
+the full permission list, component service accounts and grants the contract
+will create in your project, before anything is written. A release whose
 `versions get` output reports no IAM contract cannot be used with
 `iam create`. These commands talk to the platform API, so they use the same
 `--api-endpoint` (or environment/region discovery) as the other
