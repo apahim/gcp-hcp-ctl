@@ -162,12 +162,14 @@ func (r *Receipt) pendingLocked() bool {
 
 // flush writes the receipt exactly once. status, when non-empty, is stamped
 // on the document; write is invoked under the receipt lock so it never
-// observes a half-recorded resource.
-func (r *Receipt) flush(status string, write func(*Receipt) error, logger logr.Logger) {
+// observes a half-recorded resource. A write failure is returned — and
+// logged — so the caller can fail the command instead of letting a script
+// read a missing or stale receipt file.
+func (r *Receipt) flush(status string, write func(*Receipt) error, logger logr.Logger) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.emitted {
-		return
+		return nil
 	}
 	r.emitted = true
 	if status != "" {
@@ -175,7 +177,9 @@ func (r *Receipt) flush(status string, write func(*Receipt) error, logger logr.L
 	}
 	if err := write(r); err != nil {
 		logger.Error(err, "Failed to write receipt")
+		return err
 	}
+	return nil
 }
 
 // IngressServiceAccountName is the component name of the optional

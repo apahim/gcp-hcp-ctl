@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -272,8 +273,15 @@ func (o *CreateOptions) runCreate(cmd *cobra.Command, effective *config.Config, 
 		return err
 	}
 	receipt := newReceipt(preview)
+	// receiptErr records a receipt-write failure from any exit path: the
+	// receipt is the durable record of what the run did, so a failure to
+	// write it must fail the command rather than let a script read a
+	// missing or stale file.
+	var receiptErr error
 	flush := func(status string) {
-		receipt.flush(status, func(rc *Receipt) error { return o.writeReceipt(cmd, rc) }, logger)
+		if err := receipt.flush(status, func(rc *Receipt) error { return o.writeReceipt(cmd, rc) }, logger); err != nil {
+			receiptErr = fmt.Errorf("writing the receipt: %w", err)
+		}
 	}
 	interrupted := make(chan os.Signal, 1)
 	signal.Notify(interrupted, os.Interrupt, syscall.SIGTERM)
@@ -300,7 +308,7 @@ func (o *CreateOptions) runCreate(cmd *cobra.Command, effective *config.Config, 
 			}
 		}
 		flush(ReceiptBlocked)
-		return fmt.Errorf("preflight found %d blocking condition(s); nothing was created", len(preview.Blocking))
+		return errors.Join(fmt.Errorf("preflight found %d blocking condition(s); nothing was created", len(preview.Blocking)), receiptErr)
 	}
 
 	// Show the operator what is about to happen, then converge. Human-readable
@@ -313,7 +321,7 @@ func (o *CreateOptions) runCreate(cmd *cobra.Command, effective *config.Config, 
 	logger.Info("Preflight clean, creating installation resources")
 	if err := apply(ctx, preview, cloud, receipt, logger); err != nil {
 		flush(ReceiptPartial)
-		return err
+		return errors.Join(err, receiptErr)
 	}
 	created, preexisting := 0, 0
 	for _, resource := range receipt.Resources {
@@ -325,6 +333,9 @@ func (o *CreateOptions) runCreate(cmd *cobra.Command, effective *config.Config, 
 	}
 	logger.Info("Installation IAM converged", "created", created, "preexisting", preexisting, "fingerprint", preview.Fingerprint)
 	flush(ReceiptComplete)
+	if receiptErr != nil {
+		return fmt.Errorf("the installation IAM converged, but the receipt could not be written — re-running create is safe, it converges and re-emits the receipt: %w", receiptErr)
+	}
 	return nil
 }
 
