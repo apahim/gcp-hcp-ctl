@@ -1,11 +1,14 @@
 package iam
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"strings"
 	"testing"
 
 	"github.com/go-logr/logr"
+	"github.com/spf13/cobra"
 
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/config"
 	gcpiam "github.com/openshift-online/gcp-hcp-ctl/pkg/gcp/iam"
@@ -364,4 +367,40 @@ func TestRunTeardown(t *testing.T) {
 			t.Errorf("roles deleted = %v", cloud.deletedRoles)
 		}
 	})
+}
+
+// TestHumanOut checks destroy's human-readable output stream: stdout in text
+// mode, stderr in structured modes so `-o json` stdout stays a single
+// parseable document.
+func TestHumanOut(t *testing.T) {
+	newCmd := func(t *testing.T, format string) (*cobra.Command, *bytes.Buffer) {
+		t.Helper()
+		cmd := NewDestroyCommand()
+		var errOut bytes.Buffer
+		cmd.SetOut(&bytes.Buffer{})
+		cmd.SetErr(&errOut)
+		// access.Format reads the command's flag set; in production the
+		// output flag arrives as a root persistent flag.
+		cmd.Flags().StringP("output", "o", "text", "output format")
+		if err := cmd.Flags().Set("output", format); err != nil {
+			t.Fatal(err)
+		}
+		return cmd, &errOut
+	}
+
+	t.Run("When text it should write to stdout", func(t *testing.T) {
+		cmd, _ := newCmd(t, "text")
+		if humanOut(cmd) != cmd.OutOrStdout() {
+			t.Fatal("text mode must write to stdout")
+		}
+	})
+
+	for _, format := range []string{"json", "yaml"} {
+		t.Run("When "+format+" it should write to stderr", func(t *testing.T) {
+			cmd, errOut := newCmd(t, format)
+			if humanOut(cmd) != io.Writer(errOut) {
+				t.Fatalf("%s mode must write human-readable output to stderr", format)
+			}
+		})
+	}
 }

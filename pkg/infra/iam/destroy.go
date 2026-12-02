@@ -90,17 +90,17 @@ func (o *DestroyOptions) runDestroy(cmd *cobra.Command) error {
 	}
 	if manifest.Empty() {
 		if len(manifest.Unconfirmed) > 0 {
-			if err := renderUnconfirmed(cmd.OutOrStdout(), manifest); err != nil {
+			if err := renderUnconfirmed(humanOut(cmd), manifest); err != nil {
 				return &exit.Error{Code: 2, Err: err}
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Nothing confirmed to destroy for infra ID %s in project %s: no IAM resource carries this installation's ownership stamp. The %d name-matched resource(s) above could not be identity-confirmed — inspect them manually; this command never removes them.\n",
+			fmt.Fprintf(humanOut(cmd), "Nothing confirmed to destroy for infra ID %s in project %s: no IAM resource carries this installation's ownership stamp. The %d name-matched resource(s) above could not be identity-confirmed — inspect them manually; this command never removes them.\n",
 				o.InfraID, o.ProjectID, len(manifest.Unconfirmed))
 			return nil
 		}
-		fmt.Fprintf(cmd.OutOrStdout(), "Nothing to destroy: no IAM resources attributable to infra ID %s in project %s — the installation is already clean.\n", o.InfraID, o.ProjectID)
+		fmt.Fprintf(humanOut(cmd), "Nothing to destroy: no IAM resources attributable to infra ID %s in project %s — the installation is already clean.\n", o.InfraID, o.ProjectID)
 		return nil
 	}
-	if err := renderManifest(cmd.OutOrStdout(), manifest); err != nil {
+	if err := renderManifest(humanOut(cmd), manifest); err != nil {
 		return &exit.Error{Code: 2, Err: err}
 	}
 	if !o.SkipConfirm {
@@ -115,9 +115,20 @@ func (o *DestroyOptions) runDestroy(cmd *cobra.Command) error {
 	if access.Format(cmd) != output.FormatText {
 		return access.Structured(cmd, result)
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "Destroyed %d resource(s) for infra ID %s; the shared worker service account %s was kept (only this installation's members were stripped).\n",
+	fmt.Fprintf(humanOut(cmd), "Destroyed %d resource(s) for infra ID %s; the shared worker service account %s was kept (only this installation's members were stripped).\n",
 		len(result.Removed), o.InfraID, manifest.WorkerServiceAccount)
 	return nil
+}
+
+// humanOut is stdout in text mode. In structured modes (-o json/yaml)
+// stdout must carry only the structured result so it can be piped to jq,
+// so human-readable output goes to stderr — the same contract iam create
+// keeps.
+func humanOut(cmd *cobra.Command) io.Writer {
+	if access.Format(cmd) != output.FormatText {
+		return cmd.ErrOrStderr()
+	}
+	return cmd.OutOrStdout()
 }
 
 // renderManifest writes the confirmation document: everything that was
