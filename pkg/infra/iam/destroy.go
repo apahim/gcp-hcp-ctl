@@ -89,6 +89,14 @@ func (o *DestroyOptions) runDestroy(cmd *cobra.Command) error {
 		return &exit.Error{Code: 2, Err: err}
 	}
 	if manifest.Empty() {
+		if len(manifest.Unconfirmed) > 0 {
+			if err := renderUnconfirmed(cmd.OutOrStdout(), manifest); err != nil {
+				return &exit.Error{Code: 2, Err: err}
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Nothing confirmed to destroy for infra ID %s in project %s: no IAM resource carries this installation's ownership stamp. The %d name-matched resource(s) above could not be identity-confirmed — inspect them manually; this command never removes them.\n",
+				o.InfraID, o.ProjectID, len(manifest.Unconfirmed))
+			return nil
+		}
 		fmt.Fprintf(cmd.OutOrStdout(), "Nothing to destroy: no IAM resources attributable to infra ID %s in project %s — the installation is already clean.\n", o.InfraID, o.ProjectID)
 		return nil
 	}
@@ -150,6 +158,28 @@ func renderManifest(w io.Writer, manifest *TeardownManifest) error {
 	for _, member := range manifest.WorkerGrantMembers {
 		lines = append(lines, "  "+member)
 	}
+	if len(manifest.Unconfirmed) > 0 {
+		lines = append(lines, fmt.Sprintf("Name-matched but NOT identity-confirmed (%d, never removed by this command — inspect manually):", len(manifest.Unconfirmed)))
+		for _, resource := range manifest.Unconfirmed {
+			lines = append(lines, fmt.Sprintf("  %s %s (%s)", resource.Kind, resource.ID, resource.Detail))
+		}
+	}
+	_, err := fmt.Fprintln(w, strings.Join(lines, "\n"))
+	return err
+}
+
+// renderUnconfirmed writes the unconfirmed-report document: resources
+// whose names resemble the installation's namespace but whose recorded
+// identity does not prove ownership. Nothing in it is removed.
+func renderUnconfirmed(w io.Writer, manifest *TeardownManifest) error {
+	lines := []string{
+		fmt.Sprintf("Project: %s (number: %s)", manifest.ProjectID, manifest.ProjectNumber),
+		fmt.Sprintf("Infra ID: %s", manifest.InfraID),
+		fmt.Sprintf("Name-matched but NOT identity-confirmed resources (%d):", len(manifest.Unconfirmed)),
+	}
+	for _, resource := range manifest.Unconfirmed {
+		lines = append(lines, fmt.Sprintf("  %s %s (%s)", resource.Kind, resource.ID, resource.Detail))
+	}
 	_, err := fmt.Fprintln(w, strings.Join(lines, "\n"))
 	return err
 }
@@ -171,4 +201,3 @@ func confirmTeardown(manifest *TeardownManifest) bool {
 	response = strings.TrimSpace(strings.ToLower(response))
 	return response == "y" || response == "yes"
 }
-

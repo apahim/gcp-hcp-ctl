@@ -3,6 +3,7 @@ package iam
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -44,6 +45,18 @@ type BindingTeardown struct {
 	Members []string `json:"members"`
 }
 
+// UnconfirmedResource is a resource whose identifier resembles the
+// installation's namespace but whose recorded identity does not confirm
+// ownership. It is reported for manual inspection and never removed.
+type UnconfirmedResource struct {
+	// Kind is the resource kind (service account, workload identity pool).
+	Kind string `json:"kind"`
+	// ID is the resource identifier.
+	ID string `json:"id"`
+	// Detail explains why ownership could not be confirmed.
+	Detail string `json:"detail"`
+}
+
 // TeardownManifest is the complete found set of one installation's IAM in
 // the project: everything the namespace closure identifies, before any
 // removal. It is the confirmation document — the customer sees exactly
@@ -73,6 +86,10 @@ type TeardownManifest struct {
 	// WorkerGrantMembers are this installation's members on the shared
 	// worker service account's actAs binding; siblings' members stay.
 	WorkerGrantMembers []string `json:"workerGrantMembers"`
+	// Unconfirmed are resources whose names resemble this installation's
+	// namespace but whose recorded identity does not prove ownership; they
+	// are reported for manual inspection and never removed.
+	Unconfirmed []UnconfirmedResource `json:"unconfirmed,omitempty"`
 }
 
 // Empty reports whether the manifest found nothing to remove.
@@ -89,16 +106,22 @@ func (m *TeardownManifest) Empty() bool {
 // teardown runs. The installation's namespace is the closure:
 //
 //   - custom roles whose ID embeds the hex-encoded infra ID,
-//   - service accounts, pools and providers whose identifier embeds the
-//     infra ID,
+//   - service accounts and pools carrying the installation's ownership
+//     stamp in their description,
 //   - project-policy bindings on those roles,
 //   - this installation's members on the shared worker account.
 //
-// The name namespace is a matcher, not proof of ownership — proof is the
-// customer's explicit confirmation of this manifest. Matching is therefore
-// boundary-aware: the infra ID (or its hex encoding) must be delimited by
-// non-identifier characters, so an installation whose infra ID is a prefix
-// of another's ("abc" vs "abcd") never matches the other's resources.
+// Ownership of accounts, pools and providers is proven by the description
+// stamp the CLI writes at create time, not by the resource name: names
+// alone cannot prove it, because infra IDs share the alphabet of their
+// derived names and one infra ID can be a hyphen-prefix of another ("abc"
+// vs "abc-def") — "abc-def-cloud-controller" is a valid name for either
+// installation. A resource whose name resembles the namespace but carries
+// no matching stamp is reported as unconfirmed for manual inspection and
+// never removed. Custom roles are the exception: their IDs embed the
+// hex-encoded infra ID, and hex encodings are self-delimiting (the
+// encoding of a prefix ID is always followed by a hex digit inside a
+// longer one), so the name match is unambiguous there.
 func DiscoverTeardown(ctx context.Context, cloud discoverClient, projectID, infraID string) (*TeardownManifest, error) {
 	projectNumber, err := cloud.GetProjectNumber(ctx)
 	if err != nil {
@@ -141,11 +164,15 @@ func DiscoverTeardown(ctx context.Context, cloud discoverClient, projectID, infr
 		if at := strings.IndexByte(account.Email, '@'); at > 0 {
 			local = account.Email[:at]
 		}
-		if !containsBounded(local, infraID, isAlnum) {
-			continue
+		stamped := stampedInstallation(account.Description, accountOwnershipStamp)
+		switch {
+		case stamped == infraID:
+			// The create-time stamp is the ownership proof.
+			manifest.ServiceAccounts = append(manifest.ServiceAccounts, account.Email)
+			accountSet[account.Email] = true
+		case containsBounded(local, infraID, isAlnum):
+			manifest.Unconfirmed = append(manifest.Unconfirmed, unconfirmedFinding("service account", account.Email, stamped))
 		}
-		manifest.ServiceAccounts = append(manifest.ServiceAccounts, account.Email)
-		accountSet[account.Email] = true
 	}
 
 	pools, err := cloud.ListWorkloadIdentityPools(ctx)
@@ -157,10 +184,15 @@ func DiscoverTeardown(ctx context.Context, cloud discoverClient, projectID, infr
 			// A soft-deleted pool is already gone; its name stays reserved.
 			continue
 		}
-		if !containsBounded(resourceID(pool.Name), infraID, isAlnum) {
+		poolID := resourceID(pool.Name)
+		stamped := stampedInstallation(pool.Description, clusterOwnershipStamp)
+		if stamped != infraID {
+			if containsBounded(poolID, infraID, isAlnum) {
+				manifest.Unconfirmed = append(manifest.Unconfirmed, unconfirmedFinding("workload identity pool", poolID, stamped))
+			}
 			continue
 		}
-		teardown := PoolTeardown{ID: resourceID(pool.Name)}
+		teardown := PoolTeardown{ID: poolID}
 		providers, err := cloud.ListWorkloadIdentityProviders(ctx, pool.Name)
 		if err != nil {
 			return nil, fmt.Errorf("listing providers under pool %s: %w", teardown.ID, err)
@@ -215,14 +247,56 @@ func DiscoverTeardown(ctx context.Context, cloud discoverClient, projectID, infr
 	sort.Strings(manifest.TombstonedRoles)
 	sort.Strings(manifest.ServiceAccounts)
 	sort.Strings(manifest.WorkerGrantMembers)
+	sort.Slice(manifest.Unconfirmed, func(i, j int) bool {
+		if manifest.Unconfirmed[i].Kind != manifest.Unconfirmed[j].Kind {
+			return manifest.Unconfirmed[i].Kind < manifest.Unconfirmed[j].Kind
+		}
+		return manifest.Unconfirmed[i].ID < manifest.Unconfirmed[j].ID
+	})
 	return manifest, nil
+}
+
+// Ownership stamps the CLI writes into resource descriptions at create
+// time. They are the proof of installation ownership discovery relies on:
+// names alone cannot prove it, because infra IDs share the alphabet of
+// their derived names and one infra ID can be a hyphen-prefix of another.
+var (
+	// accountOwnershipStamp matches component service-account descriptions.
+	accountOwnershipStamp = regexp.MustCompile(`^OpenShift Hosted Control Plane installation ([a-z0-9-]+) component `)
+	// clusterOwnershipStamp matches pool and provider descriptions.
+	clusterOwnershipStamp = regexp.MustCompile(`^(?:Workload Identity Pool|OIDC Provider) for HyperShift cluster ([a-z0-9-]+)$`)
+)
+
+// stampedInstallation returns the installation identifier recorded in a
+// resource description, or "" when the description carries no stamp.
+func stampedInstallation(description string, stamp *regexp.Regexp) string {
+	match := stamp.FindStringSubmatch(description)
+	if len(match) != 2 {
+		return ""
+	}
+	return match[1]
+}
+
+// unconfirmedFinding describes a resource whose identifier resembles this
+// installation's namespace but whose recorded identity does not prove
+// ownership: either it carries no stamp at all, or it is stamped for a
+// different installation. Either way it is never removed by teardown.
+func unconfirmedFinding(kind, id, stamped string) UnconfirmedResource {
+	detail := "carries no installation ownership stamp"
+	if stamped != "" {
+		detail = fmt.Sprintf("is stamped for installation %s", stamped)
+	}
+	return UnconfirmedResource{Kind: kind, ID: id, Detail: detail}
 }
 
 // containsBounded reports whether identifier contains the marker as a
 // whole segment: at least one occurrence must be preceded and followed by
 // a character outside the delimiter class (or the identifier's boundary).
-// A prefix installation ("abc" vs "abcd") therefore never matches another
-// installation's resources.
+// It proves resemblance, never ownership — a hyphen inside infra IDs means
+// one installation's ID can be a segment of another's resource names
+// ("abc" vs "abc-def-..."), which is why selection relies on ownership
+// stamps and this matcher only gates the unconfirmed report (and the
+// self-delimiting hex-encoded custom-role IDs).
 func containsBounded(identifier, marker string, isDelimiter func(byte) bool) bool {
 	if marker == "" {
 		return false

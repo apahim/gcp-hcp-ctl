@@ -172,9 +172,20 @@ gcphcpctl iam destroy <infra-id>
 CR-less by design (see step 5). The installation is discovered from the infra
 ID alone: every custom role, component service account, workload identity
 pool and provider, project binding and worker-account member attributable to
-that infra ID in the project. Name matching is boundary-aware, so an
-installation whose infra ID is a prefix of another's (`abc` vs `abcd`) never
-touches the other's resources.
+that infra ID in the project.
+
+Ownership is proven, not guessed from names. Names alone are ambiguous —
+one infra ID can be a hyphen-prefix of another (`abc` vs `abc-def`), and
+`abc-def-cloud-controller` is a valid name for either installation — so
+`iam create` stamps an ownership marker recording the installation into
+every service account and pool it creates, and destroy selects resources by
+that stamp. (Custom roles are the exception: their IDs embed a hex encoding
+of the infra ID that cannot collide across installations.) A resource whose
+name resembles the installation's namespace but carries no matching stamp —
+a sibling installation's resource, or something hand-created — is listed as
+**unconfirmed**: it is shown for manual inspection and never removed, not
+even with `--yes`. When nothing is confirmed but unconfirmed matches exist,
+the command prints them and exits `0` having deleted nothing.
 
 The found set is printed in full and **must be confirmed** before anything is
 removed (`--yes` skips the prompt for automation). Removal is convergent —

@@ -78,7 +78,11 @@ func discoverCloudFromRender(t *testing.T, rendered *plan.Plan, projectID string
 		&iamv1.Role{Name: fmt.Sprintf("projects/%s/roles/foreign_role", projectID)},
 	)
 	for _, account := range rendered.ServiceAccounts {
-		cloud.accounts = append(cloud.accounts, &iamv1.ServiceAccount{Email: account.Email, UniqueId: "u-" + account.Email})
+		cloud.accounts = append(cloud.accounts, &iamv1.ServiceAccount{
+			Email:       account.Email,
+			UniqueId:    "u-" + account.Email,
+			Description: fmt.Sprintf("OpenShift Hosted Control Plane installation %s component %s", rendered.InfraID, account.Component),
+		})
 	}
 	cloud.accounts = append(cloud.accounts,
 		// The shared worker account: in the list, never a teardown target.
@@ -88,7 +92,7 @@ func discoverCloudFromRender(t *testing.T, rendered *plan.Plan, projectID string
 	)
 	poolName := fmt.Sprintf("projects/%s/locations/global/workloadIdentityPools/%s", projectID, rendered.WorkloadIdentityPool)
 	cloud.pools = []*iamv1.WorkloadIdentityPool{
-		{Name: poolName, State: "ACTIVE"},
+		{Name: poolName, State: "ACTIVE", Description: fmt.Sprintf("Workload Identity Pool for HyperShift cluster %s", rendered.InfraID)},
 		// A prefix-collision installation's pool (infra "abcd").
 		{Name: fmt.Sprintf("projects/%s/locations/global/workloadIdentityPools/abcd-wi-pool", projectID), State: "ACTIVE"},
 	}
@@ -159,6 +163,10 @@ func TestDiscoverTeardown(t *testing.T) {
 	if len(manifest.WorkerGrantMembers) != 1 || manifest.WorkerGrantMembers[0] != "serviceAccount:"+rendered.ServiceAccounts[0].Email {
 		t.Fatalf("worker members = %v", manifest.WorkerGrantMembers)
 	}
+	// Everything selected carries the ownership stamp: no unconfirmed report.
+	if len(manifest.Unconfirmed) != 0 {
+		t.Fatalf("unconfirmed = %+v, want none", manifest.Unconfirmed)
+	}
 }
 
 // TestDiscoverTeardownPrefixSafety checks an installation whose infra ID is
@@ -176,6 +184,91 @@ func TestDiscoverTeardownPrefixSafety(t *testing.T) {
 	}
 	if !manifest.Empty() {
 		t.Fatalf("prefix installation matched foreign resources: %+v", manifest)
+	}
+	if len(manifest.Unconfirmed) != 0 {
+		t.Fatalf("prefix installation reported unconfirmed resources: %+v", manifest.Unconfirmed)
+	}
+}
+
+// TestDiscoverTeardownHyphenSiblingSafety checks an installation whose infra
+// ID is a hyphen-prefix of another's ("abc" vs "abc-def") never selects the
+// sibling's resources: derived names are ambiguous ("abc-def-cloud-
+// controller" is a valid name for either installation), so selection relies
+// on the ownership stamp, and the sibling's resources are reported as
+// unconfirmed instead of being torn down.
+func TestDiscoverTeardownHyphenSiblingSafety(t *testing.T) {
+	projectID := "test-project"
+	siblingAccount := &iamv1.ServiceAccount{
+		Email:       "abc-def-cloud-controller@" + projectID + ".iam.gserviceaccount.com",
+		Description: "OpenShift Hosted Control Plane installation abc-def component cloud-controller",
+	}
+	unstampedAccount := &iamv1.ServiceAccount{
+		Email: "abc-manual@" + projectID + ".iam.gserviceaccount.com",
+	}
+	siblingPool := &iamv1.WorkloadIdentityPool{
+		Name:        fmt.Sprintf("projects/%s/locations/global/workloadIdentityPools/abc-def-wi-pool", projectID),
+		State:       "ACTIVE",
+		Description: "Workload Identity Pool for HyperShift cluster abc-def",
+	}
+	siblingPoolName := resourceID(siblingPool.Name)
+	cloud := &fakeDiscoverCloud{
+		projectNumber: 123456789,
+		accounts:      []*iamv1.ServiceAccount{siblingAccount, unstampedAccount},
+		pools:         []*iamv1.WorkloadIdentityPool{siblingPool},
+		providers: map[string][]*iamv1.WorkloadIdentityPoolProvider{
+			siblingPool.Name: {{Name: siblingPool.Name + "/providers/abc-def-wi-oidc", State: "ACTIVE"}},
+		},
+		projectPolicy: &cloudresourcemanager.Policy{},
+		accountPolicies: map[string]*iamv1.Policy{
+			fmt.Sprintf("projects/%s/serviceAccounts/123456789-compute@developer.gserviceaccount.com", projectID): {
+				Bindings: []*iamv1.Binding{{
+					Role:    workerActAsRole,
+					Members: []string{"serviceAccount:" + siblingAccount.Email},
+				}},
+			},
+		},
+	}
+
+	// Destroying "abc" must not select anything the sibling "abc-def" owns.
+	manifest, err := DiscoverTeardown(t.Context(), cloud, projectID, "abc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !manifest.Empty() {
+		t.Fatalf("hyphen-prefix installation selected the sibling's resources: %+v", manifest)
+	}
+	if len(manifest.WorkerGrantMembers) != 0 {
+		t.Fatalf("hyphen-prefix installation stripped the sibling's worker members: %v", manifest.WorkerGrantMembers)
+	}
+	// Both name-matched resources are reported as unconfirmed, with the
+	// stamp identifying the real owner where one exists.
+	if len(manifest.Unconfirmed) != 3 {
+		t.Fatalf("unconfirmed = %+v, want the sibling account, the unstamped account and the sibling pool", manifest.Unconfirmed)
+	}
+	byID := map[string]UnconfirmedResource{}
+	for _, resource := range manifest.Unconfirmed {
+		byID[resource.ID] = resource
+	}
+	if finding := byID[siblingAccount.Email]; finding.Kind != "service account" || finding.Detail != "is stamped for installation abc-def" {
+		t.Fatalf("sibling account finding = %+v", finding)
+	}
+	if finding := byID[unstampedAccount.Email]; finding.Kind != "service account" || finding.Detail != "carries no installation ownership stamp" {
+		t.Fatalf("unstamped account finding = %+v", finding)
+	}
+	if finding := byID[siblingPoolName]; finding.Kind != "workload identity pool" || finding.Detail != "is stamped for installation abc-def" {
+		t.Fatalf("sibling pool finding = %+v", finding)
+	}
+
+	// The reverse direction: destroying "abc-def" finds nothing in an
+	// "abc" installation's resources and reports no unconfirmed matches.
+	_, _, rendered := verifyFixture(t)
+	abcCloud := discoverCloudFromRender(t, rendered, projectID)
+	reverse, err := DiscoverTeardown(t.Context(), abcCloud, projectID, "abc-def")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reverse.Empty() || len(reverse.Unconfirmed) != 0 {
+		t.Fatalf("reverse direction matched foreign resources: %+v / %+v", reverse, reverse.Unconfirmed)
 	}
 }
 
