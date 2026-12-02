@@ -120,6 +120,31 @@ func (c *Client) GetWorkloadIdentityPool(ctx context.Context, resource string) (
 	return c.iamService.Projects.Locations.WorkloadIdentityPools.Get(resource).Context(ctx).Do()
 }
 
+// ListWorkloadIdentityPools lists every workload identity pool in the
+// configured project, including soft-deleted tombstones. Destroy's namespace
+// discovery uses it to find the installation's pool by its infra-ID-derived
+// name.
+func (c *Client) ListWorkloadIdentityPools(ctx context.Context) ([]*iam.WorkloadIdentityPool, error) {
+	parent := fmt.Sprintf("projects/%s/locations/global", c.ProjectID)
+	var pools []*iam.WorkloadIdentityPool
+	pageToken := ""
+	for {
+		call := c.iamService.Projects.Locations.WorkloadIdentityPools.List(parent).ShowDeleted(true)
+		if pageToken != "" {
+			call = call.PageToken(pageToken)
+		}
+		page, err := call.Context(ctx).Do()
+		if err != nil {
+			return nil, wrapAuthError("listing workload identity pools", err)
+		}
+		pools = append(pools, page.WorkloadIdentityPools...)
+		if page.NextPageToken == "" {
+			return pools, nil
+		}
+		pageToken = page.NextPageToken
+	}
+}
+
 // DeleteWorkloadIdentityPool deletes a pool and waits for the operation to complete.
 func (c *Client) DeleteWorkloadIdentityPool(ctx context.Context, resource string) error {
 	op, err := c.iamService.Projects.Locations.WorkloadIdentityPools.Delete(resource).Context(ctx).Do()
@@ -171,6 +196,28 @@ func (c *Client) CreateWorkloadIdentityProvider(ctx context.Context, parent, pro
 // GetWorkloadIdentityProvider retrieves an OIDC provider.
 func (c *Client) GetWorkloadIdentityProvider(ctx context.Context, resource string) (*iam.WorkloadIdentityPoolProvider, error) {
 	return c.iamService.Projects.Locations.WorkloadIdentityPools.Providers.Get(resource).Context(ctx).Do()
+}
+
+// ListWorkloadIdentityProviders lists every provider under a pool, including
+// soft-deleted tombstones.
+func (c *Client) ListWorkloadIdentityProviders(ctx context.Context, poolResource string) ([]*iam.WorkloadIdentityPoolProvider, error) {
+	var providers []*iam.WorkloadIdentityPoolProvider
+	pageToken := ""
+	for {
+		call := c.iamService.Projects.Locations.WorkloadIdentityPools.Providers.List(poolResource).ShowDeleted(true)
+		if pageToken != "" {
+			call = call.PageToken(pageToken)
+		}
+		page, err := call.Context(ctx).Do()
+		if err != nil {
+			return nil, wrapAuthError(fmt.Sprintf("listing providers under %s", poolResource), err)
+		}
+		providers = append(providers, page.WorkloadIdentityPoolProviders...)
+		if page.NextPageToken == "" {
+			return providers, nil
+		}
+		pageToken = page.NextPageToken
+	}
 }
 
 // DeleteWorkloadIdentityProvider deletes an OIDC provider and waits for the operation.
