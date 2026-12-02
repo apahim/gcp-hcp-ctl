@@ -12,10 +12,12 @@ import (
 
 	"github.com/go-logr/logr"
 
+	"github.com/openshift-online/gcp-hcp-ctl/pkg/config"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/infra/iam/plan"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/platformapi"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/wifconfigtemplate"
 	gcpv1 "github.com/openshift-online/gecko/platform-api/api/public/v1"
+	"github.com/spf13/cobra"
 	cloudresourcemanager "google.golang.org/api/cloudresourcemanager/v1"
 	iamv1 "google.golang.org/api/iam/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -497,5 +499,79 @@ func TestUpdatePreflightBlock(t *testing.T) {
 	}
 	if len(clusters.appended) != 0 || len(cloud.createdRoles) != 0 {
 		t.Fatalf("blocked update wrote: appended=%+v roles=%+v", clusters.appended, cloud.createdRoles)
+	}
+}
+
+// TestNewUpdateCommandFlagGates checks the required flags are enforced
+// before any discovery or network work.
+func TestNewUpdateCommandFlagGates(t *testing.T) {
+	newCmd := func() *cobra.Command {
+		return newUpdateCommand(&config.Config{}, &fakeOIDCResolver{err: fmt.Errorf("unreachable")})
+	}
+
+	t.Run("When --version is missing it should refuse before discovery", func(t *testing.T) {
+		cmd := newCmd()
+		cmd.SetArgs([]string{"my-cluster"})
+		err := cmd.Execute()
+		if err == nil || !strings.Contains(err.Error(), "--version is required") {
+			t.Fatalf("error = %v, want version gate", err)
+		}
+	})
+
+	t.Run("When --project is missing it should refuse before discovery", func(t *testing.T) {
+		cmd := newCmd()
+		cmd.SetArgs([]string{"my-cluster", "--version", "5.0.2"})
+		err := cmd.Execute()
+		if err == nil || !strings.Contains(err.Error(), "--project is required") {
+			t.Fatalf("error = %v, want project gate", err)
+		}
+	})
+}
+
+// TestRenderUpdate checks the human-readable update report.
+func TestRenderUpdate(t *testing.T) {
+	result := &UpdateResult{
+		Cluster:       "my-cluster",
+		InfraID:       "abc",
+		ProjectID:     "test-project",
+		ProjectNumber: "123456789",
+		Version:       "5.0.2",
+		ChannelGroup:  "stable",
+		Application:   gcpv1.WIFConfigTemplateReference{Name: "5.0.1", UID: "second-uid", Digest: "sha256:" + strings.Repeat("2", 64)},
+		Applied:       true,
+		Resources: []ReceiptResource{
+			{Kind: ReceiptCustomRole, ID: "hcp_616263_hcpCloudControllerProject", State: ReceiptUpdated},
+			{Kind: ReceiptAccount, ID: "hcp-abc-cloud-controller@test-project.iam.gserviceaccount.com", State: ReceiptPreexisting},
+		},
+		Warnings: []string{"permission compute.unions.extra is in TESTING custom-role support"},
+	}
+	var out strings.Builder
+	if err := renderUpdate(&out, result); err != nil {
+		t.Fatal(err)
+	}
+	report := out.String()
+	for _, want := range []string{
+		"Cluster: my-cluster (infra ID: abc)",
+		"Release: 5.0.2 (stable)",
+		"Contract: 5.0.1",
+		"Update: applied (2 converged resources)",
+		"customRole hcp_616263_hcpCloudControllerProject: updated",
+		"serviceAccount hcp-abc-cloud-controller@test-project.iam.gserviceaccount.com: preexisting",
+		"Warning: permission compute.unions.extra",
+	} {
+		if !strings.Contains(report, want) {
+			t.Errorf("missing %q in:\n%s", want, report)
+		}
+	}
+
+	result.Applied = false
+	result.AlreadyPinned = true
+	result.Resources = nil
+	out.Reset()
+	if err := renderUpdate(&out, result); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "already applied") {
+		t.Fatalf("missing already-applied line in:\n%s", out.String())
 	}
 }

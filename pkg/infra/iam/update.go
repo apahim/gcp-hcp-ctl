@@ -2,7 +2,9 @@ package iam
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 
@@ -10,9 +12,18 @@ import (
 
 	gcpv1 "github.com/openshift-online/gecko/platform-api/api/public/v1"
 
+	"github.com/openshift-online/gcp-hcp-ctl/internal/exit"
+	"github.com/openshift-online/gcp-hcp-ctl/pkg/auth"
+	"github.com/openshift-online/gcp-hcp-ctl/pkg/config"
+	"github.com/openshift-online/gcp-hcp-ctl/pkg/discovery"
+	gcpiam "github.com/openshift-online/gcp-hcp-ctl/pkg/gcp/iam"
+	gcpservices "github.com/openshift-online/gcp-hcp-ctl/pkg/gcp/services"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/infra/iam/plan"
+	"github.com/openshift-online/gcp-hcp-ctl/pkg/internal/access"
+	"github.com/openshift-online/gcp-hcp-ctl/pkg/output"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/platformapi"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/wifconfigtemplate"
+	"github.com/spf13/cobra"
 	iamv1 "google.golang.org/api/iam/v1"
 )
 
@@ -417,4 +428,136 @@ func sortedKeysOf[V any](m map[string]V) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// NewUpdateCommand returns the "iam update" command.
+func NewUpdateCommand(effective *config.Config) *cobra.Command {
+	return newUpdateCommand(effective, discovery.NewResolver())
+}
+
+func newUpdateCommand(effective *config.Config, resolver oidcResolver) *cobra.Command {
+	opts := &UpdateOptions{}
+
+	cmd := &cobra.Command{
+		Use:   "update <cluster>",
+		Short: "Apply one more contract application to a cluster's installation IAM",
+		Long: `Apply the IAM contract of a release to a cluster's installation,
+additively.
+
+The cluster is the authority: its spec.platform.gcp.iam pins the applied
+contracts, and every planner input (project, infra ID, worker service
+account, OIDC issuer) comes from the Cluster. The release's contract is
+resolved from the catalog, the installation is verified first — an update
+never papers over diverged, tombstoned or mis-wired state — and the union of
+every pinned application plus the new one is converged onto the project:
+missing resources are created, an earlier application's custom-role
+permissions are grown to the union, and grants are added. Nothing is ever
+removed. Finally the new application is appended to the cluster's pin list,
+guarded against concurrent changes.
+
+Applying a contract the cluster already pins is a no-op. The drift gate
+refuses the update when verification finds state that must be remediated
+manually first; run 'gcphcpctl iam verify <cluster>' for the full report.
+
+Exit codes: 0 applied or already applied, 1 drift refused the update,
+2 error.`,
+		Args:         cobra.ExactArgs(1),
+		SilenceUsage: true,
+		PreRunE: func(cmd *cobra.Command, args []string) error {
+			opts.ClusterName = args[0]
+			opts.Version, _ = cmd.Flags().GetString("version")
+			if opts.Version == "" {
+				return fmt.Errorf("--version is required: iam update is catalog-driven; pass the release version whose IAM contract to apply")
+			}
+			opts.ProjectID, _ = cmd.Flags().GetString("project")
+			if opts.ProjectID == "" {
+				return fmt.Errorf("--project is required (or set GCPHCPCTL_PROJECT)")
+			}
+			return nil
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return opts.runUpdate(cmd, effective, resolver)
+		},
+	}
+	cmd.Flags().StringVar(&opts.Version, "version", "", "Exact release version whose catalog IAM contract to apply (required)")
+	cmd.Flags().StringVar(&opts.ChannelGroup, "channel-group", "stable", "Channel group the release must belong to")
+	return cmd
+}
+
+// runUpdate executes the update and maps the result to exit codes:
+// 0 applied or already applied, 1 drift refusal, 2 error.
+func (o *UpdateOptions) runUpdate(cmd *cobra.Command, effective *config.Config, resolver oidcResolver) error {
+	ctx := cmd.Context()
+	endpoint, _ := cmd.Flags().GetString("api-endpoint")
+	if strings.TrimSpace(endpoint) == "" {
+		info, err := resolver.Region(ctx, effective)
+		if err != nil {
+			return &exit.Error{Code: 2, Err: err}
+		}
+		endpoint = info.PlatformAPIEndpoint
+	}
+	if strings.TrimSpace(endpoint) == "" {
+		return &exit.Error{Code: 2, Err: discovery.EndpointRequiredError(discovery.KindAPI, effective.Environment)}
+	}
+	platform := access.Client(cmd)
+	if platform == nil {
+		client, err := platformapi.NewClient(endpoint, o.ProjectID, auth.NewTokenSource(auth.PlatformAPIAudience))
+		if err != nil {
+			return &exit.Error{Code: 2, Err: err}
+		}
+		platform = client
+	}
+	cloud, err := gcpiam.NewClient(ctx, o.ProjectID)
+	if err != nil {
+		return &exit.Error{Code: 2, Err: err}
+	}
+	services, err := gcpservices.NewClient(ctx, o.ProjectID)
+	if err != nil {
+		return &exit.Error{Code: 2, Err: err}
+	}
+	logger, err := logr.FromContext(ctx)
+	if err != nil {
+		logger = logr.Discard()
+	}
+	result, err := o.Run(ctx, platform.Clusters(), services, platform.Versions(), platform.WIFConfigTemplates(), cloud, logger)
+	if err != nil {
+		var drift *updateDriftError
+		if errors.As(err, &drift) {
+			// The refusal report comes first so operators see the findings
+			// even in structured mode.
+			if err := reportVerification(cmd, drift.verification); err != nil {
+				return &exit.Error{Code: 2, Err: err}
+			}
+			return &exit.Error{Code: 1, Err: drift}
+		}
+		return &exit.Error{Code: 2, Err: err}
+	}
+	if access.Format(cmd) != output.FormatText {
+		return access.Structured(cmd, result)
+	}
+	return renderUpdate(cmd.OutOrStdout(), result)
+}
+
+// renderUpdate writes the human-readable update report.
+func renderUpdate(w io.Writer, result *UpdateResult) error {
+	lines := []string{
+		fmt.Sprintf("Cluster: %s (infra ID: %s)", result.Cluster, result.InfraID),
+		fmt.Sprintf("Project: %s (number: %s)", result.ProjectID, result.ProjectNumber),
+		fmt.Sprintf("Release: %s (%s)", result.Version, result.ChannelGroup),
+		fmt.Sprintf("Contract: %s (UID: %q, digest: %s)", result.Application.Name, result.Application.UID, result.Application.Digest),
+	}
+	if result.AlreadyPinned {
+		lines = append(lines, "Update: already applied — the cluster pins this contract, nothing to do")
+	}
+	if result.Applied {
+		lines = append(lines, fmt.Sprintf("Update: applied (%d converged resources)", len(result.Resources)))
+		for _, resource := range result.Resources {
+			lines = append(lines, fmt.Sprintf("  %s %s: %s", resource.Kind, resource.ID, resource.State))
+		}
+	}
+	for _, warning := range result.Warnings {
+		lines = append(lines, fmt.Sprintf("Warning: %s", warning))
+	}
+	_, err := fmt.Fprintln(w, strings.Join(lines, "\n"))
+	return err
 }

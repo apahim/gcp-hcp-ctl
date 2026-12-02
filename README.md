@@ -331,6 +331,9 @@ gcphcpctl iam create <infra-id> --version 5.1.0-ec.3 \
 # Verify a cluster's installation IAM against its pinned catalog contract
 gcphcpctl iam verify <cluster-name>
 
+# Apply one more contract application to a cluster's installation IAM
+gcphcpctl iam update <cluster-name> --version 5.1.0-ec.4
+
 # Destroy IAM infrastructure for a cluster
 gcphcpctl iam destroy <infra-id>
 gcphcpctl iam destroy <infra-id> --yes    # skip confirmation prompt
@@ -347,6 +350,19 @@ WIF pool and provider, project bindings, WIF bindings, worker actAs grants
 and the cluster's own workload-identity wiring. Exit codes: `0` in sync,
 `1` drift found, `2` error. Without a cluster there is nothing to verify —
 `iam create` converges missing resources.
+
+`iam update` applies one more contract application, additively. The release's
+contract is resolved from the catalog, the installation is verified first —
+the update refuses to run over diverged, tombstoned or mis-wired state
+(exit code `1`, with the verification report) — and the union of every pinned
+application plus the new one is converged onto the project: missing resources
+are created, an earlier application's custom-role permissions are grown to
+the union, grants are added, nothing is ever removed. The cloud converges
+fully before the new application is appended to the Cluster's pin list, so
+the CR never describes a half-applied state; the append is guarded against
+concurrent changes to the pin list. Applying a contract the cluster already
+pins is a no-op. Exit codes: `0` applied or already applied, `1` drift
+refused the update, `2` error.
 
 `--version` resolves the release's WIFConfigTemplate IAM contract from the
 catalog, renders the exact installation resources (custom roles, component
