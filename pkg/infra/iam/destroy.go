@@ -149,6 +149,12 @@ func renderManifest(w io.Writer, manifest *TeardownManifest) error {
 			lines = append(lines, "  "+id)
 		}
 	}
+	if len(manifest.TombstonedPools) > 0 {
+		lines = append(lines, fmt.Sprintf("Already soft-deleted workload identity pools (%d, listed for visibility only; their reserved names block reusing this infra ID until Google purges them):", len(manifest.TombstonedPools)))
+		for _, id := range manifest.TombstonedPools {
+			lines = append(lines, "  "+id)
+		}
+	}
 	lines = append(lines, fmt.Sprintf("Service accounts (%d):", len(manifest.ServiceAccounts)))
 	for _, email := range manifest.ServiceAccounts {
 		lines = append(lines, "  "+email)

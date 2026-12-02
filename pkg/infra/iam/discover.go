@@ -80,6 +80,10 @@ type TeardownManifest struct {
 	ServiceAccounts []string `json:"serviceAccounts"`
 	// Pools are the installation's workload identity pools and providers.
 	Pools []PoolTeardown `json:"workloadIdentityPools"`
+	// TombstonedPools are the installation's soft-deleted workload
+	// identity pool IDs; already deleted, listed for visibility only —
+	// the reserved name blocks reusing the infra ID until Google purges it.
+	TombstonedPools []string `json:"tombstonedWorkloadIdentityPools,omitempty"`
 	// ProjectBindings are the project-policy bindings held by the
 	// installation's roles; they are removed with the roles.
 	ProjectBindings []BindingTeardown `json:"projectBindings"`
@@ -96,6 +100,7 @@ type TeardownManifest struct {
 func (m *TeardownManifest) Empty() bool {
 	return len(m.Roles) == 0 && len(m.TombstonedRoles) == 0 &&
 		len(m.ServiceAccounts) == 0 && len(m.Pools) == 0 &&
+		len(m.TombstonedPools) == 0 &&
 		len(m.ProjectBindings) == 0 && len(m.WorkerGrantMembers) == 0
 }
 
@@ -180,12 +185,17 @@ func DiscoverTeardown(ctx context.Context, cloud discoverClient, projectID, infr
 		return nil, fmt.Errorf("listing workload identity pools: %w", err)
 	}
 	for _, pool := range pools {
-		if pool.State == "DELETED" {
-			// A soft-deleted pool is already gone; its name stays reserved.
-			continue
-		}
 		poolID := resourceID(pool.Name)
 		stamped := stampedInstallation(pool.Description, clusterOwnershipStamp)
+		if pool.State == "DELETED" {
+			// A soft-deleted pool is already gone and takes its providers
+			// with it; its name stays reserved. List it for visibility so
+			// the operator knows the infra ID cannot be reused yet.
+			if stamped == infraID {
+				manifest.TombstonedPools = append(manifest.TombstonedPools, poolID)
+			}
+			continue
+		}
 		if stamped != infraID {
 			if containsBounded(poolID, infraID, isAlnum) {
 				manifest.Unconfirmed = append(manifest.Unconfirmed, unconfirmedFinding("workload identity pool", poolID, stamped))
@@ -245,6 +255,7 @@ func DiscoverTeardown(ctx context.Context, cloud discoverClient, projectID, infr
 
 	sort.Strings(manifest.Roles)
 	sort.Strings(manifest.TombstonedRoles)
+	sort.Strings(manifest.TombstonedPools)
 	sort.Strings(manifest.ServiceAccounts)
 	sort.Strings(manifest.WorkerGrantMembers)
 	sort.Slice(manifest.Unconfirmed, func(i, j int) bool {

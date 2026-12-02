@@ -341,3 +341,66 @@ func TestContainsBounded(t *testing.T) {
 		}
 	}
 }
+
+// TestDiscoverTeardownTombstonedPools checks soft-deleted pools stamped for
+// the installation are listed for visibility — their reserved names block
+// reusing the infra ID — while unstamped and sibling-stamped tombstones stay
+// invisible, and a tombstone-only project is not reported as already clean.
+func TestDiscoverTeardownTombstonedPools(t *testing.T) {
+	_, _, rendered := verifyFixture(t)
+	cloud := discoverCloudFromRender(t, rendered, "test-project")
+	tombstoneID := rendered.WorkloadIdentityPool + "-gone"
+	cloud.pools = append(cloud.pools,
+		// This installation's soft-deleted pool: listed for visibility.
+		&iamv1.WorkloadIdentityPool{
+			Name:        fmt.Sprintf("projects/test-project/locations/global/workloadIdentityPools/%s", tombstoneID),
+			State:       "DELETED",
+			Description: fmt.Sprintf("Workload Identity Pool for HyperShift cluster %s", rendered.InfraID),
+		},
+		// An unstamped deleted pool: invisible.
+		&iamv1.WorkloadIdentityPool{Name: "projects/test-project/locations/global/workloadIdentityPools/unstamped-gone", State: "DELETED"},
+		// A sibling installation's deleted pool: invisible.
+		&iamv1.WorkloadIdentityPool{
+			Name:        "projects/test-project/locations/global/workloadIdentityPools/sibling-gone",
+			State:       "DELETED",
+			Description: "Workload Identity Pool for HyperShift cluster other",
+		},
+	)
+
+	manifest, err := DiscoverTeardown(t.Context(), cloud, "test-project", rendered.InfraID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(manifest.TombstonedPools) != 1 || manifest.TombstonedPools[0] != tombstoneID {
+		t.Fatalf("tombstoned pools = %v, want [%s]", manifest.TombstonedPools, tombstoneID)
+	}
+	// The live pool is still selected for removal.
+	if len(manifest.Pools) != 1 || manifest.Pools[0].ID != rendered.WorkloadIdentityPool {
+		t.Fatalf("pools = %+v", manifest.Pools)
+	}
+
+	// A project holding only the tombstone is not "already clean": the
+	// manifest stays non-empty so destroy surfaces the reserved name.
+	tombstoneOnly := &fakeDiscoverCloud{
+		projectNumber: 123456789,
+		roles:         []*iamv1.Role{{Name: "projects/test-project/roles/foreign"}},
+		pools: []*iamv1.WorkloadIdentityPool{{
+			Name:        fmt.Sprintf("projects/test-project/locations/global/workloadIdentityPools/%s", tombstoneID),
+			State:       "DELETED",
+			Description: fmt.Sprintf("Workload Identity Pool for HyperShift cluster %s", rendered.InfraID),
+		}},
+		providers:       map[string][]*iamv1.WorkloadIdentityPoolProvider{},
+		projectPolicy:   &cloudresourcemanager.Policy{},
+		accountPolicies: map[string]*iamv1.Policy{},
+	}
+	only, err := DiscoverTeardown(t.Context(), tombstoneOnly, "test-project", rendered.InfraID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if only.Empty() {
+		t.Fatal("tombstone-only manifest reported empty; the reserved pool name would be silently ignored")
+	}
+	if len(only.TombstonedPools) != 1 || len(only.Pools) != 0 {
+		t.Fatalf("tombstone-only manifest pools = %+v / %+v", only.Pools, only.TombstonedPools)
+	}
+}
