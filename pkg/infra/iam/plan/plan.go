@@ -148,9 +148,11 @@ const (
 	Audience = "openshift"
 	// SubjectMapping maps the guest assertion subject to the federation principal.
 	SubjectMapping = "google.subject=assertion.sub"
-	// workloadIdentityUserRole grants guest federation access.
+	// workloadIdentityUserRole grants guest federation access; Build
+	// enforces it as the only role on WIF bindings.
 	workloadIdentityUserRole = "roles/iam.workloadIdentityUser"
-	// serviceAccountUserRole grants actAs on an exact account.
+	// serviceAccountUserRole grants actAs on an exact account; Build
+	// enforces it as the only role on worker service-account grants.
 	serviceAccountUserRole = "roles/iam.serviceAccountUser"
 )
 
@@ -323,6 +325,12 @@ func Build(spec gcpv1.WIFConfigTemplateSpec, input Input) (*Plan, error) {
 	sort.Slice(plan.ProjectRoleBindings, func(i, j int) bool {
 		return plan.ProjectRoleBindings[i].Member+plan.ProjectRoleBindings[i].Role < plan.ProjectRoleBindings[j].Member+plan.ProjectRoleBindings[j].Role
 	})
+	// Defense in depth: catalog admission pins the federation role, but the
+	// planner rechecks — a contract binding anything else here would grant
+	// an unplanned role on the installation's component accounts.
+	if spec.IAM.WorkloadIdentityBindings.Role != workloadIdentityUserRole {
+		return nil, fmt.Errorf("workload identity binding role %s: expected %s", spec.IAM.WorkloadIdentityBindings.Role, workloadIdentityUserRole)
+	}
 	for _, reference := range spec.IAM.WorkloadIdentityBindings.ServiceAccountReferences {
 		account, ok := accounts[reference]
 		if !ok {
@@ -347,6 +355,13 @@ func Build(spec gcpv1.WIFConfigTemplateSpec, input Input) (*Plan, error) {
 		return a.ServiceAccountEmail < b.ServiceAccountEmail
 	})
 	for _, grant := range spec.IAM.ServiceAccountRoleBindings {
+		// Defense in depth: catalog admission pins the worker grant role,
+		// but the planner rechecks — anything else on the shared worker
+		// account would break the exact-account actAs boundary the
+		// impersonation permission refusal protects.
+		if grant.Role != serviceAccountUserRole {
+			return nil, fmt.Errorf("worker service-account grant role %s: expected %s", grant.Role, serviceAccountUserRole)
+		}
 		for _, reference := range grant.MemberServiceAccountReferences {
 			account, ok := accounts[reference]
 			if !ok {

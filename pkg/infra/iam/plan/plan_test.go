@@ -270,6 +270,12 @@ func TestBuildContractValidation(t *testing.T) {
 		"dangling actAs ref": func(m *gcpv1.WIFConfigTemplate) {
 			m.Spec.IAM.ServiceAccountRoleBindings[0].MemberServiceAccountReferences[0] = "missing"
 		},
+		"foreign WIF binding role": func(m *gcpv1.WIFConfigTemplate) {
+			m.Spec.IAM.WorkloadIdentityBindings.Role = "roles/iam.serviceAccountTokenCreator"
+		},
+		"foreign worker grant role": func(m *gcpv1.WIFConfigTemplate) {
+			m.Spec.IAM.ServiceAccountRoleBindings[0].Role = "roles/iam.serviceAccountTokenCreator"
+		},
 		"unsupported placeholder": func(m *gcpv1.WIFConfigTemplate) { m.Spec.IAM.Naming.CustomRoleIDTemplate = "hcp_{project}_{role}" },
 		"tiny custom role bound":  func(m *gcpv1.WIFConfigTemplate) { m.Spec.IAM.Naming.MaximumCustomRoleIDLength = 4 },
 		"tiny account bound":      func(m *gcpv1.WIFConfigTemplate) { m.Spec.IAM.Naming.MaximumServiceAccountIDLength = 4 },
