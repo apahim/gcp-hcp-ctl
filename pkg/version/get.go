@@ -61,5 +61,21 @@ func printVersion(w io.Writer, version *gcpv1.Version, format string) error {
 	if _, err := fmt.Fprintf(bw, "Channel Groups: %s\n", strings.Join(version.Spec.ChannelGroups, ", ")); err != nil {
 		return err
 	}
+	if _, err := fmt.Fprintf(bw, "IAM Contract:   %s\n", describeIAMContract(version)); err != nil {
+		return err
+	}
 	return bw.Flush()
+}
+
+// describeIAMContract renders the release's catalog IAM contract for the text
+// output of versions get. This is the mapping 'iam create --version' resolves
+// through, so it is surfaced here: a release without a contract is exactly one
+// where 'iam create' would fail at resolve, and the cheapest place to learn
+// that is before planning an installation.
+func describeIAMContract(version *gcpv1.Version) string {
+	reference := version.Spec.WIFConfigTemplateReference
+	if reference == nil {
+		return "none (this release has no catalog IAM contract; 'iam create' requires one)"
+	}
+	return fmt.Sprintf("%s (UID %s, digest %s)", reference.Name, reference.UID, reference.Digest)
 }

@@ -3,6 +3,7 @@ package iam
 import (
 	"fmt"
 
+	"github.com/openshift-online/gcp-hcp-ctl/internal/exit"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/config"
 	"github.com/spf13/cobra"
 )
@@ -30,6 +31,8 @@ with IAM role bindings.`,
 	}
 
 	iamCmd.AddCommand(NewCreateCommand(effective))
+	iamCmd.AddCommand(NewVerifyCommand(effective))
+	iamCmd.AddCommand(NewUpdateCommand(effective))
 	iamCmd.AddCommand(NewDestroyCommand())
 
 	return iamCmd
@@ -38,7 +41,32 @@ with IAM role bindings.`,
 func validateRequiredFlags(cmd *cobra.Command) error {
 	project, _ := cmd.Flags().GetString("project")
 	if project == "" {
-		return fmt.Errorf("--project is required (or set GCPHCPCTL_PROJECT)")
+		return usageError(fmt.Errorf("--project is required (or set GCPHCPCTL_PROJECT)"))
 	}
 	return nil
+}
+
+// usageError marks a pre-run validation failure: the command did not run and
+// nothing happened in the project, so the documented exit-1 meanings of the
+// iam subcommands (drift found, aborted at confirmation) must not apply —
+// usage and validation failures exit 2.
+func usageError(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &exit.Error{Code: 2, Err: err}
+}
+
+// exactArgs wraps cobra.ExactArgs so argument-count failures exit 2.
+func exactArgs(n int) cobra.PositionalArgs {
+	return func(cmd *cobra.Command, args []string) error {
+		return usageError(cobra.ExactArgs(n)(cmd, args))
+	}
+}
+
+// maximumNArgs wraps cobra.MaximumNArgs so argument-count failures exit 2.
+func maximumNArgs(n int) cobra.PositionalArgs {
+	return func(cmd *cobra.Command, args []string) error {
+		return usageError(cobra.MaximumNArgs(n)(cmd, args))
+	}
 }

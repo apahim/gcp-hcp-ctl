@@ -1,12 +1,20 @@
 package iam
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"strings"
 	"testing"
 
+	"github.com/go-logr/logr"
+	"github.com/spf13/cobra"
+
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/config"
+	gcpiam "github.com/openshift-online/gcp-hcp-ctl/pkg/gcp/iam"
+	"github.com/openshift-online/gcp-hcp-ctl/pkg/infra/iam/plan"
 	"google.golang.org/api/googleapi"
+	iamv1 "google.golang.org/api/iam/v1"
 )
 
 func TestDestroyOptionsValidateInputs(t *testing.T) {
@@ -97,11 +105,6 @@ func TestNewCreateCommand(t *testing.T) {
 		t.Errorf("expected Use to be %q, got %q", "create <infra-id>", cmd.Use)
 	}
 
-	jwksFlag := cmd.Flag("oidc-jwks-file")
-	if jwksFlag == nil {
-		t.Error("expected oidc-jwks-file flag to be defined")
-	}
-
 	issuerFlag := cmd.Flag("oidc-issuer-url")
 	if issuerFlag == nil {
 		t.Error("expected oidc-issuer-url flag to be defined")
@@ -112,12 +115,27 @@ func TestNewCreateCommand(t *testing.T) {
 		t.Error("expected output-file flag to be defined")
 	}
 
-	enableIngressFlag := cmd.Flag("enable-ingress")
-	if enableIngressFlag == nil {
-		t.Fatal("expected enable-ingress flag to be defined")
+	versionFlag := cmd.Flag("version")
+	if versionFlag == nil {
+		t.Fatal("expected version flag to be defined")
 	}
-	if enableIngressFlag.DefValue != "false" {
-		t.Errorf("expected enable-ingress to default to false, got %q", enableIngressFlag.DefValue)
+	if versionFlag.Usage == "" {
+		t.Error("expected version flag to document its purpose")
+	}
+
+	channelGroupFlag := cmd.Flag("channel-group")
+	if channelGroupFlag == nil {
+		t.Error("expected channel-group flag to be defined")
+	}
+	if channelGroupFlag.DefValue != "stable" {
+		t.Errorf("expected channel-group to default to stable, got %q", channelGroupFlag.DefValue)
+	}
+
+	// The legacy embedded-bindings flow is gone from the CLI.
+	for _, removed := range []string{"oidc-jwks-file", "enable-ingress", "dry-run"} {
+		if cmd.Flag(removed) != nil {
+			t.Errorf("expected %s flag to be removed", removed)
+		}
 	}
 }
 
@@ -132,77 +150,257 @@ func TestNewIAMCmd(t *testing.T) {
 		t.Errorf("expected Use to be %q, got %q", "iam", cmd.Use)
 	}
 
-	if len(cmd.Commands()) != 2 {
-		t.Errorf("expected 2 subcommands, got %d", len(cmd.Commands()))
+	if len(cmd.Commands()) != 4 {
+		t.Errorf("expected 4 subcommands, got %d", len(cmd.Commands()))
 	}
 }
 
-func TestDestroyIAM(t *testing.T) {
-	const (
-		wantProvider = "projects/test-project/locations/global/workloadIdentityPools/test-infra-wi-pool/providers/test-infra-k8s-provider"
-		wantPool     = "projects/test-project/locations/global/workloadIdentityPools/test-infra-wi-pool"
-	)
+// fakeTeardownCloud extends the discovery fake with write recorders: every
+// removal is applied to the fake state and recorded, so teardown ordering
+// and convergence can be asserted.
+type fakeTeardownCloud struct {
+	fakeDiscoverCloud
 
-	t.Run("When every step succeeds it should remove accounts, provider and pool", func(t *testing.T) {
-		client := newFakeIAMClient()
+	removedGrants     []gcpiam.ProjectRoleGrant
+	deletedAccounts   []string
+	deletedProviders  []string
+	deletedPools      []string
+	deletedRoles      []string
+	setPolicies       map[string]*iamv1.Policy
+	removeGrantsErr   error
+	deleteAccountErr  func(email string) error
+	deleteProviderErr func(id string) error
+	deletePoolErr     func(id string) error
+	deleteRoleErr     func(id string) error
+}
 
-		if err := destroyIAM(context.Background(), newTestManager(client, true)); err != nil {
-			t.Fatalf("unexpected error: %v", err)
+func (f *fakeTeardownCloud) RemoveProjectRoleGrants(_ context.Context, grants []gcpiam.ProjectRoleGrant) (map[string][]string, error) {
+	if f.removeGrantsErr != nil {
+		return nil, f.removeGrantsErr
+	}
+	f.removedGrants = append(f.removedGrants, grants...)
+	// Reflect the removal in the fake project policy.
+	removed := map[string]bool{}
+	for _, grant := range grants {
+		for _, role := range grant.Roles {
+			removed[role+"\x00"+grant.Member] = true
 		}
-		if len(client.deletedServiceAccounts) != 7 {
-			t.Errorf("expected 7 account deletions, got %d", len(client.deletedServiceAccounts))
+	}
+	for _, binding := range f.projectPolicy.Bindings {
+		kept := binding.Members[:0]
+		for _, member := range binding.Members {
+			if !removed[binding.Role+"\x00"+member] {
+				kept = append(kept, member)
+			}
 		}
-		if len(client.deletedProviders) != 1 || client.deletedProviders[0] != wantProvider {
-			t.Errorf("expected provider %q to be deleted, got %v", wantProvider, client.deletedProviders)
-		}
-		if len(client.deletedPools) != 1 || client.deletedPools[0] != wantPool {
-			t.Errorf("expected pool %q to be deleted, got %v", wantPool, client.deletedPools)
-		}
-	})
+		binding.Members = kept
+	}
+	return map[string][]string{}, nil
+}
 
-	t.Run("When role removal fails it should still delete the provider and the pool", func(t *testing.T) {
-		client := newFakeIAMClient()
-		client.removeRolesErr = &googleapi.Error{Code: 403, Message: "permission denied"}
+func (f *fakeTeardownCloud) SetServiceAccountIAMPolicy(_ context.Context, resource string, policy *iamv1.Policy) error {
+	f.setPolicies[resource] = policy
+	f.accountPolicies[resource] = policy
+	return nil
+}
 
-		err := destroyIAM(context.Background(), newTestManager(client, true))
-		if err == nil {
-			t.Fatal("expected an error when role removal fails")
+func (f *fakeTeardownCloud) DeleteServiceAccount(_ context.Context, resource string) error {
+	email := resourceID(resource)
+	if f.deleteAccountErr != nil {
+		if err := f.deleteAccountErr(email); err != nil {
+			return err
 		}
-		if !strings.Contains(err.Error(), "failed to remove project role bindings") {
-			t.Errorf("expected the role-binding failure to be reported, got %v", err)
-		}
-		if len(client.deletedProviders) != 1 {
-			t.Errorf("expected the OIDC provider to be deleted despite the failure, got %v", client.deletedProviders)
-		}
-		if len(client.deletedPools) != 1 {
-			t.Errorf("expected the pool to be deleted despite the failure, got %v", client.deletedPools)
-		}
-		if len(client.deletedServiceAccounts) != 7 {
-			t.Errorf("expected all accounts to be deleted, got %d", len(client.deletedServiceAccounts))
-		}
-	})
+	}
+	f.deletedAccounts = append(f.deletedAccounts, email)
+	return nil
+}
 
-	t.Run("When every step fails it should report all failures together", func(t *testing.T) {
-		client := newFakeIAMClient()
-		client.removeRolesErr = &googleapi.Error{Code: 403, Message: "permission denied"}
-		client.deleteSAErr = func(string) error {
-			return &googleapi.Error{Code: 500, Message: "backend error"}
+func (f *fakeTeardownCloud) DeleteWorkloadIdentityProvider(_ context.Context, resource string) error {
+	id := resourceID(resource)
+	if f.deleteProviderErr != nil {
+		if err := f.deleteProviderErr(id); err != nil {
+			return err
 		}
-		client.deleteProvErr = &googleapi.Error{Code: 500, Message: "backend error"}
-		client.deletePoolErr = &googleapi.Error{Code: 500, Message: "backend error"}
+	}
+	f.deletedProviders = append(f.deletedProviders, id)
+	return nil
+}
 
-		err := destroyIAM(context.Background(), newTestManager(client, true))
-		if err == nil {
-			t.Fatal("expected an error when every step fails")
+func (f *fakeTeardownCloud) DeleteWorkloadIdentityPool(_ context.Context, resource string) error {
+	id := resourceID(resource)
+	if f.deletePoolErr != nil {
+		if err := f.deletePoolErr(id); err != nil {
+			return err
 		}
-		for _, want := range []string{
-			"failed to delete service accounts",
-			"failed to delete OIDC provider",
-			"failed to delete workload identity pool",
-		} {
-			if !strings.Contains(err.Error(), want) {
-				t.Errorf("expected error to contain %q, got %v", want, err)
+	}
+	f.deletedPools = append(f.deletedPools, id)
+	return nil
+}
+
+func (f *fakeTeardownCloud) DeleteProjectRole(_ context.Context, roleID string) error {
+	if f.deleteRoleErr != nil {
+		if err := f.deleteRoleErr(roleID); err != nil {
+			return err
+		}
+	}
+	f.deletedRoles = append(f.deletedRoles, roleID)
+	return nil
+}
+
+// newFakeTeardownCloud builds a teardown cloud holding one rendered
+// installation, ready to be torn down.
+func newFakeTeardownCloud(t *testing.T) (*fakeTeardownCloud, *plan.Plan) {
+	t.Helper()
+	_, _, rendered := verifyFixture(t)
+	cloud := &fakeTeardownCloud{
+		fakeDiscoverCloud: *discoverCloudFromRender(t, rendered, "test-project"),
+		setPolicies:       map[string]*iamv1.Policy{},
+	}
+	return cloud, rendered
+}
+
+// TestRunTeardown checks the removal runs in dependency order, removes
+// exactly the manifest's resources, keeps sibling members on the shared
+// worker account and never deletes the worker account itself.
+func TestRunTeardown(t *testing.T) {
+	t.Run("When the manifest is complete it should remove everything in order", func(t *testing.T) {
+		cloud, rendered := newFakeTeardownCloud(t)
+		manifest, err := DiscoverTeardown(t.Context(), cloud, "test-project", rendered.InfraID)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		result, err := RunTeardown(t.Context(), cloud, manifest, logr.Discard())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if len(cloud.deletedRoles) != len(rendered.CustomRoles) {
+			t.Errorf("roles deleted = %v, want the %d rendered roles", cloud.deletedRoles, len(rendered.CustomRoles))
+		}
+		if len(cloud.deletedAccounts) != len(rendered.ServiceAccounts) {
+			t.Errorf("accounts deleted = %v, want the %d rendered accounts", cloud.deletedAccounts, len(rendered.ServiceAccounts))
+		}
+		if len(cloud.deletedPools) != 1 || cloud.deletedPools[0] != rendered.WorkloadIdentityPool {
+			t.Errorf("pools deleted = %v", cloud.deletedPools)
+		}
+		if len(cloud.deletedProviders) != 1 || cloud.deletedProviders[0] != rendered.WorkloadIdentityProvider.ID {
+			t.Errorf("providers deleted = %v", cloud.deletedProviders)
+		}
+		// Roles go last: the last removal must be a role.
+		if got := result.Removed[len(result.Removed)-1].Kind; got != "customRole" {
+			t.Errorf("last removal = %s, want customRole (roles go last)", got)
+		}
+
+		// Sibling installations' members stay on the worker policy.
+		workerResource := "projects/test-project/serviceAccounts/123456789-compute@developer.gserviceaccount.com"
+		policy := cloud.accountPolicies[workerResource]
+		if policy == nil || len(policy.Bindings) != 1 {
+			t.Fatalf("worker policy = %+v, want one binding", policy)
+		}
+		members := policy.Bindings[0].Members
+		if len(members) != 1 || members[0] != "serviceAccount:other-cloud-controller@test-project.iam.gserviceaccount.com" {
+			t.Fatalf("worker members = %v, want only the sibling member", members)
+		}
+		// The worker account itself is never deleted.
+		for _, email := range cloud.deletedAccounts {
+			if email == "123456789-compute@developer.gserviceaccount.com" {
+				t.Error("the shared worker service account was deleted")
 			}
 		}
 	})
+
+	t.Run("When a step fails it should continue and join the failures", func(t *testing.T) {
+		cloud, rendered := newFakeTeardownCloud(t)
+		cloud.deleteAccountErr = func(string) error {
+			return &googleapi.Error{Code: 500, Message: "backend error"}
+		}
+		cloud.deleteRoleErr = func(string) error {
+			return &googleapi.Error{Code: 500, Message: "backend error"}
+		}
+		manifest, err := DiscoverTeardown(t.Context(), cloud, "test-project", rendered.InfraID)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		_, err = RunTeardown(t.Context(), cloud, manifest, logr.Discard())
+		if err == nil {
+			t.Fatal("expected joined failures")
+		}
+		for _, want := range []string{"deleting service account", "deleting custom role"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error %q missing %q", err, want)
+			}
+		}
+		// The remaining steps still ran.
+		if len(cloud.deletedPools) != 1 {
+			t.Errorf("pools deleted = %v, want the pool despite the failures", cloud.deletedPools)
+		}
+		if len(cloud.deletedProviders) != 1 {
+			t.Errorf("providers deleted = %v, want the provider despite the failures", cloud.deletedProviders)
+		}
+	})
+
+	t.Run("When resources are already gone it should tolerate not-found", func(t *testing.T) {
+		cloud, rendered := newFakeTeardownCloud(t)
+		cloud.deleteAccountErr = func(string) error {
+			return &googleapi.Error{Code: 404, Message: "not found"}
+		}
+		cloud.deletePoolErr = func(string) error {
+			return &googleapi.Error{Code: 404, Message: "not found"}
+		}
+		manifest, err := DiscoverTeardown(t.Context(), cloud, "test-project", rendered.InfraID)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		result, err := RunTeardown(t.Context(), cloud, manifest, logr.Discard())
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Not-found counts as converged: the run completes.
+		if len(result.Removed) == 0 {
+			t.Fatal("expected removals to be recorded")
+		}
+		// The not-found role still deletes.
+		if len(cloud.deletedRoles) != len(rendered.CustomRoles) {
+			t.Errorf("roles deleted = %v", cloud.deletedRoles)
+		}
+	})
+}
+
+// TestHumanOut checks destroy's human-readable output stream: stdout in text
+// mode, stderr in structured modes so `-o json` stdout stays a single
+// parseable document.
+func TestHumanOut(t *testing.T) {
+	newCmd := func(t *testing.T, format string) (*cobra.Command, *bytes.Buffer) {
+		t.Helper()
+		cmd := NewDestroyCommand()
+		var errOut bytes.Buffer
+		cmd.SetOut(&bytes.Buffer{})
+		cmd.SetErr(&errOut)
+		// access.Format reads the command's flag set; in production the
+		// output flag arrives as a root persistent flag.
+		cmd.Flags().StringP("output", "o", "text", "output format")
+		if err := cmd.Flags().Set("output", format); err != nil {
+			t.Fatal(err)
+		}
+		return cmd, &errOut
+	}
+
+	t.Run("When text it should write to stdout", func(t *testing.T) {
+		cmd, _ := newCmd(t, "text")
+		if humanOut(cmd) != cmd.OutOrStdout() {
+			t.Fatal("text mode must write to stdout")
+		}
+	})
+
+	for _, format := range []string{"json", "yaml"} {
+		t.Run("When "+format+" it should write to stderr", func(t *testing.T) {
+			cmd, errOut := newCmd(t, format)
+			if humanOut(cmd) != io.Writer(errOut) {
+				t.Fatalf("%s mode must write human-readable output to stderr", format)
+			}
+		})
+	}
 }

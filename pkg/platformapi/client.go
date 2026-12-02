@@ -4,10 +4,12 @@ package platformapi
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/auth"
@@ -164,10 +166,24 @@ type ClusterInterface interface {
 	List(ctx context.Context, namespace string) (*gcpv1.ClusterList, error)
 	Patch(ctx context.Context, namespace, name string, patchData []byte) (*gcpv1.Cluster, error)
 	Delete(ctx context.Context, namespace, name string) error
+	AppendTemplateApplication(ctx context.Context, namespace, name string, expected []gcpv1.WIFConfigTemplateReference, application gcpv1.WIFConfigTemplateReference) (*gcpv1.Cluster, error)
+	// Namespace derives the platform API namespace for a GCP project. It is
+	// the single choke point for the namespace mapping: callers must not
+	// derive namespaces themselves, so a change of derivation (for example,
+	// namespaces keyed by project number, resolved via the Resource
+	// Manager and cached) stays local to this client.
+	Namespace(projectID string) (string, error)
 }
 
 type clusterClient struct {
 	restClient rest.Interface
+}
+
+// Namespace implements the namespace choke point on the cluster client.
+// Today the namespace is the project ID; the derivation is error-returning
+// so a future resolving implementation needs no signature change.
+func (c *clusterClient) Namespace(projectID string) (string, error) {
+	return NamespaceForProject(projectID), nil
 }
 
 func (c *clusterClient) Create(ctx context.Context, namespace string, cluster *gcpv1.Cluster) (*gcpv1.Cluster, error) {
@@ -233,6 +249,59 @@ func (c *clusterClient) Delete(ctx context.Context, namespace, name string) erro
 		Name(name).
 		Do(ctx)
 	return normalizeResult(response, http.MethodDelete, "clusters", name, false)
+}
+
+// AppendTemplateApplication appends one contract application to the
+// cluster's spec.platform.gcp.iam.templateApplications.
+//
+// The list is append-only by CRD contract, and the append is guarded: the
+// caller passes the application list it read from the cluster (expected);
+// the live list is re-read first and the write is refused when it differs,
+// so a concurrent writer can never be silently clobbered. An application
+// with the same contract name is refused as well: templateApplications is
+// a set of distinct contracts, never two pins of one name.
+//
+// This is the CLI's only platform-API write; the surface stays deliberately
+// narrow (one field, one append semantic).
+func (c *clusterClient) AppendTemplateApplication(ctx context.Context, namespace, name string, expected []gcpv1.WIFConfigTemplateReference, application gcpv1.WIFConfigTemplateReference) (*gcpv1.Cluster, error) {
+	cluster, err := c.Get(ctx, namespace, name)
+	if err != nil {
+		return nil, err
+	}
+	gcp := cluster.Spec.Platform.GCP
+	if gcp == nil || gcp.IAM == nil {
+		return nil, fmt.Errorf("cluster %s has no catalog-driven IAM spec to append to", name)
+	}
+	live := gcp.IAM.TemplateApplications
+	if !slices.Equal(live, expected) {
+		liveNames := make([]string, 0, len(live))
+		for _, pinned := range live {
+			liveNames = append(liveNames, pinned.Name)
+		}
+		return nil, fmt.Errorf("cluster %s template applications changed while updating (live: [%s]); re-read the cluster and retry", name, strings.Join(liveNames, ", "))
+	}
+	for _, pinned := range live {
+		if pinned.Name == application.Name {
+			return nil, fmt.Errorf("cluster %s already pins contract %s", name, application.Name)
+		}
+	}
+	patch := struct {
+		Spec struct {
+			Platform struct {
+				GCP struct {
+					IAM struct {
+						TemplateApplications []gcpv1.WIFConfigTemplateReference `json:"templateApplications"`
+					} `json:"iam"`
+				} `json:"gcp"`
+			} `json:"platform"`
+		} `json:"spec"`
+	}{}
+	patch.Spec.Platform.GCP.IAM.TemplateApplications = append(append([]gcpv1.WIFConfigTemplateReference{}, expected...), application)
+	patchData, err := json.Marshal(patch)
+	if err != nil {
+		return nil, fmt.Errorf("building template application patch: %w", err)
+	}
+	return c.Patch(ctx, namespace, name, patchData)
 }
 
 // VersionInterface defines operations on cluster-scoped Version resources.

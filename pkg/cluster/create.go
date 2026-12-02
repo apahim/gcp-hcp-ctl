@@ -2,8 +2,6 @@ package cluster
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,43 +22,18 @@ import (
 
 const maxInfraIDLength = 12
 
-var (
-	sanitizePattern     = regexp.MustCompile(`[^a-z0-9-]`)
-	validInfraIDPattern = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
-)
+// validInfraIDPattern matches the platform API's IAM validation of the
+// installation identifier: no trailing hyphen, at most twelve characters.
+var validInfraIDPattern = regexp.MustCompile(`^[a-z]([-a-z0-9]{0,10}[a-z0-9])?$`)
 
 func validateInfraID(id string) error {
 	if len(id) > maxInfraIDLength {
 		return fmt.Errorf("infra ID %q exceeds maximum length of %d characters", id, maxInfraIDLength)
 	}
 	if !validInfraIDPattern.MatchString(id) {
-		return fmt.Errorf("infra ID %q is invalid: must start with a lowercase letter and contain only lowercase letters, digits, or hyphens", id)
+		return fmt.Errorf("infra ID %q is invalid: must start with a lowercase letter, contain only lowercase letters, digits, or hyphens, end with a letter or digit, and be at most %d characters (the platform API enforces the same shape)", id, maxInfraIDLength)
 	}
 	return nil
-}
-
-func generateCompliantInfraID(clusterName string) (string, error) {
-	sanitized := strings.ToLower(clusterName)
-	sanitized = sanitizePattern.ReplaceAllString(sanitized, "")
-	sanitized = strings.TrimLeft(sanitized, "-0123456789")
-	sanitized = strings.Trim(sanitized, "-")
-
-	b := make([]byte, 2)
-	if _, err := rand.Read(b); err != nil {
-		return "", fmt.Errorf("generating random suffix: %w", err)
-	}
-	suffix := hex.EncodeToString(b)
-
-	maxPrefix := maxInfraIDLength - len(suffix) - 1
-	if len(sanitized) > maxPrefix {
-		sanitized = strings.TrimRight(sanitized[:maxPrefix], "-")
-	}
-
-	if sanitized == "" {
-		sanitized = "hc"
-	}
-
-	return sanitized + "-" + suffix, nil
 }
 
 type createOptions struct {
@@ -93,11 +66,12 @@ Use 'gcphcpctl iam create' and 'gcphcpctl network create' to provision
 the required resources first. This gives you full control over network
 topology, CIDR ranges, and connectivity to on-premises networks.
 
-The cluster Ingress capability is enabled only when the IAM config carries an
-ingress-operator service account (serviceAccounts.ingress-op), which
-'gcphcpctl iam create --enable-ingress' adds to its output. The --enable-ingress
-flag asserts the account is present and fails otherwise. Without the account
-the ingressEmail field is omitted and Ingress stays disabled.`,
+The cluster Ingress capability is opt-in at creation time only: the IAM
+receipt always carries the ingress-operator service account (the catalog
+contract includes the ingress-op component), and passing --enable-ingress
+asserts it is present and wires ingressEmail into the cluster. Without the
+flag the field is omitted and Ingress stays disabled; it cannot be enabled
+after the cluster exists.`,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 {
 				return fmt.Errorf("cluster name is required\n\nUsage: %s", cmd.UseLine())
@@ -112,7 +86,7 @@ the ingressEmail field is omitted and Ingress stays disabled.`,
 
 	cmd.Flags().StringVar(&opts.iamConfigFile, "iam-config-file", "", "Path to IAM config JSON from 'gcphcpctl iam create' (required)")
 	cmd.Flags().StringVar(&opts.networkConfigFile, "network-config-file", "", "Path to network config JSON from 'gcphcpctl network create' (required)")
-	cmd.Flags().BoolVar(&opts.enableIngress, "enable-ingress", false, "Enable the cluster Ingress capability; needs serviceAccounts.ingress-op in the IAM config, created with 'iam create --enable-ingress'")
+	cmd.Flags().BoolVar(&opts.enableIngress, "enable-ingress", false, "Enable the cluster Ingress capability (the IAM receipt already carries the ingress-op account); cannot be enabled after creation")
 	cmd.Flags().StringVar(&opts.endpointAccess, "endpoint-access", "PublicAndPrivate", "API server endpoint access: Private or PublicAndPrivate")
 	cmd.Flags().StringVar(&opts.version, "version", "", "OCP version (e.g. 5.0.0)")
 	cmd.Flags().StringVar(&opts.channelGroup, "channel-group", "stable", "Release channel group")
@@ -155,11 +129,10 @@ func (o *createOptions) run(cmd *cobra.Command, clusterName string) error {
 		return err
 	}
 
-	infraID, err := generateCompliantInfraID(clusterName)
-	if err != nil {
-		return fmt.Errorf("generating infra ID: %w", err)
-	}
-	fmt.Fprintf(cmd.ErrOrStderr(), "Generated infra ID: %s\n", infraID)
+	// The infra ID comes from the IAM receipt: 'iam create' ran first and
+	// fixed it (it names everything the installation owns, including the
+	// OIDC issuer path), so it is read and validated when the receipt is
+	// parsed below.
 
 	project, _ := cmd.Flags().GetString("project")
 	region, _ := cmd.Flags().GetString("region")
@@ -169,7 +142,6 @@ func (o *createOptions) run(cmd *cobra.Command, clusterName string) error {
 
 	bpo := buildPayloadOptions{
 		clusterName:    clusterName,
-		infraID:        infraID,
 		projectID:      project,
 		region:         region,
 		endpointAccess: o.endpointAccess,
@@ -197,7 +169,10 @@ func (o *createOptions) run(cmd *cobra.Command, clusterName string) error {
 		return err
 	}
 
-	ns := platformapi.NamespaceForProject(bpo.projectID)
+	ns, err := client.Clusters().Namespace(bpo.projectID)
+	if err != nil {
+		return fmt.Errorf("resolving the platform namespace for project %s: %w", bpo.projectID, err)
+	}
 	created, err := client.Clusters().Create(cmd.Context(), ns, cluster)
 	if err != nil {
 		return decorateCreateError(err)
@@ -253,19 +228,28 @@ func buildPayloadFromConfigs(iamConfigFile, networkConfigFile string, opts build
 	if err != nil {
 		return nil, fmt.Errorf("reading IAM config: %w", err)
 	}
-	var iamConfig iam.CreateOutput
+	var iamConfig iam.Receipt
 	if err := json.Unmarshal(iamData, &iamConfig); err != nil {
 		return nil, fmt.Errorf("parsing IAM config: %w", err)
 	}
-
-	if iamConfig.InfraID != "" {
-		if err := validateInfraID(iamConfig.InfraID); err != nil {
-			return nil, fmt.Errorf("IAM config: %w", err)
-		}
-		opts.infraID = iamConfig.InfraID
+	if err := validateIAMReceipt(iamConfigFile, &iamConfig); err != nil {
+		return nil, err
 	}
+
+	if iamConfig.InfraID == "" {
+		return nil, fmt.Errorf("IAM config %s has no infra ID; regenerate it with 'gcphcpctl iam create --version <version>'", iamConfigFile)
+	}
+	if err := validateInfraID(iamConfig.InfraID); err != nil {
+		return nil, fmt.Errorf("IAM config: %w", err)
+	}
+	opts.infraID = iamConfig.InfraID
 	if opts.projectID == "" {
 		opts.projectID = iamConfig.ProjectID
+	} else if iamConfig.ProjectID != "" && iamConfig.ProjectID != opts.projectID {
+		// Refuse client-side with a clear message: the server would reject
+		// the mismatched component account emails anyway, and --dry-run
+		// would print a payload that could never be created.
+		return nil, fmt.Errorf("IAM config projectId %q does not match --project %q; the receipt's resources live in its own project", iamConfig.ProjectID, opts.projectID)
 	}
 
 	networkData, err := os.ReadFile(networkConfigFile)
@@ -286,7 +270,32 @@ func buildPayloadFromConfigs(iamConfigFile, networkConfigFile string, opts build
 	return assemblePayload(&iamConfig, &netConfig, opts)
 }
 
-func validatePayloadInputs(projectID, region string, iamOutput *iam.CreateOutput, netOutput *network.CreateOutput) error {
+// validateIAMReceipt enforces the strict receipt gate: only a complete
+// catalog-driven receipt may be wired into a cluster. The receipt's contract
+// assertion becomes spec.platform.gcp.iam on the Cluster, and a partial or
+// blocked receipt describes a half-created installation that the platform
+// must never accept. Legacy pre-catalog output files have no status field and
+// are refused with the re-run hint.
+func validateIAMReceipt(path string, receipt *iam.Receipt) error {
+	switch receipt.Status {
+	case iam.ReceiptComplete:
+	case iam.ReceiptPartial, iam.ReceiptBlocked:
+		return fmt.Errorf("IAM config %s is a %s receipt; a partial or blocked receipt cannot be wired into a cluster — re-run 'gcphcpctl iam create <infra-id> --version <version>' (the run converges onto existing resources) and pass the resulting complete receipt", path, receipt.Status)
+	case "":
+		return fmt.Errorf("IAM config %s is not a receipt: it predates the catalog-driven flow or was not produced by 'gcphcpctl iam create --version' — re-run 'gcphcpctl iam create <infra-id> --version <version> --output-file %s' and pass the resulting receipt", path, path)
+	default:
+		return fmt.Errorf("IAM config %s has unknown receipt status %q", path, receipt.Status)
+	}
+	if receipt.ContractName == "" || receipt.ContractUID == "" || receipt.ContractDigest == "" || receipt.PlanFingerprint == "" {
+		return fmt.Errorf("IAM config %s is missing contract pinning (contractName, contractUid, contractDigest or planFingerprint); regenerate it with 'gcphcpctl iam create <infra-id> --version <version>'", path)
+	}
+	if receipt.Plan == nil {
+		return fmt.Errorf("IAM config %s is missing the rendered plan; regenerate it with 'gcphcpctl iam create <infra-id> --version <version>'", path)
+	}
+	return nil
+}
+
+func validatePayloadInputs(projectID, region string, iamOutput *iam.Receipt, netOutput *network.CreateOutput) error {
 	if projectID == "" {
 		return fmt.Errorf("IAM config missing required field: projectId")
 	}
@@ -317,17 +326,22 @@ func validatePayloadInputs(projectID, region string, iamOutput *iam.CreateOutput
 	return nil
 }
 
-func assemblePayload(iamOutput *iam.CreateOutput, netOutput *network.CreateOutput, opts buildPayloadOptions) (*gcpv1.Cluster, error) {
+func assemblePayload(iamOutput *iam.Receipt, netOutput *network.CreateOutput, opts buildPayloadOptions) (*gcpv1.Cluster, error) {
 	if err := validatePayloadInputs(opts.projectID, opts.region, iamOutput, netOutput); err != nil {
 		return nil, err
 	}
 
-	// Ingress is opt-in: the payload carries ingressEmail only when the IAM
-	// config provides the ingress-operator service account. The field is
-	// immutable and Ingress cannot be enabled after cluster creation.
-	ingressEmail := strings.TrimSpace(iamOutput.ServiceAccounts[iam.IngressServiceAccountName])
-	if opts.enableIngress && ingressEmail == "" {
-		return nil, fmt.Errorf("IAM config missing required service account: %s (create the IAM config with 'gcphcpctl iam create --enable-ingress')", iam.IngressServiceAccountName)
+	// Ingress is opt-in via --enable-ingress. The receipt always carries the
+	// ingress-op service account (the contract requires all components), so
+	// its presence is not the capability signal: the payload carries
+	// ingressEmail only when the flag is set. The field is immutable and
+	// Ingress cannot be enabled after cluster creation.
+	ingressEmail := ""
+	if opts.enableIngress {
+		ingressEmail = strings.TrimSpace(iamOutput.ServiceAccounts[iam.IngressServiceAccountName])
+		if ingressEmail == "" {
+			return nil, fmt.Errorf("IAM config missing required service account: %s (regenerate the receipt with 'gcphcpctl iam create <infra-id> --version <version>')", iam.IngressServiceAccountName)
+		}
 	}
 
 	issuerURL := opts.issuerURL()
@@ -364,6 +378,17 @@ func assemblePayload(iamOutput *iam.CreateOutput, netOutput *network.CreateOutpu
 							NetworkEmail:         iamOutput.ServiceAccounts["cloud-network"],
 							IngressEmail:         ingressEmailRef(ingressEmail),
 						},
+					},
+					// The receipt's contract assertion becomes the durable
+					// authority on the Cluster: the platform receives the
+					// pinned contract application with the create POST.
+					IAM: &gcpv1.ClusterIAMSpec{
+						WorkerServiceAccount: iamOutput.Plan.WorkerServiceAccount,
+						TemplateApplications: []gcpv1.WIFConfigTemplateReference{{
+							Name:   iamOutput.ContractName,
+							UID:    iamOutput.ContractUID,
+							Digest: iamOutput.ContractDigest,
+						}},
 					},
 				},
 			},

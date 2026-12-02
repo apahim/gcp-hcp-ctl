@@ -8,19 +8,17 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/infra/iam"
+	"github.com/openshift-online/gcp-hcp-ctl/pkg/infra/iam/plan"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/infra/network"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/platformapi"
 	gcpv1 "github.com/openshift-online/gecko/platform-api/api/public/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
-
-var infraIDPattern = regexp.MustCompile(`^[a-z][a-z0-9-]*-[0-9a-f]{4}$`)
 
 type fakeVersionClient struct {
 	version *gcpv1.Version
@@ -119,88 +117,6 @@ func TestValidateVersionLiveErrors(t *testing.T) {
 	}
 }
 
-func TestGenerateCompliantInfraID(t *testing.T) {
-	t.Run("When given a simple cluster name it should produce a valid infra ID", func(t *testing.T) {
-		id, err := generateCompliantInfraID("mycluster")
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if len(id) > maxInfraIDLength {
-			t.Errorf("infra ID %q exceeds max length %d", id, maxInfraIDLength)
-		}
-		if !infraIDPattern.MatchString(id) {
-			t.Errorf("infra ID %q does not match expected pattern", id)
-		}
-	})
-
-	t.Run("When given a long cluster name it should truncate and stay within max length", func(t *testing.T) {
-		id, err := generateCompliantInfraID("this-is-a-very-long-cluster-name-that-exceeds-limits")
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if len(id) > maxInfraIDLength {
-			t.Errorf("infra ID %q exceeds max length %d", id, maxInfraIDLength)
-		}
-		if !infraIDPattern.MatchString(id) {
-			t.Errorf("infra ID %q does not match expected pattern", id)
-		}
-	})
-
-	t.Run("When given uppercase letters it should lowercase them", func(t *testing.T) {
-		id, err := generateCompliantInfraID("MyCluster")
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if !infraIDPattern.MatchString(id) {
-			t.Errorf("infra ID %q does not match expected pattern (should be lowercase)", id)
-		}
-	})
-
-	t.Run("When given special characters it should strip them", func(t *testing.T) {
-		id, err := generateCompliantInfraID("my_cluster!@#$%")
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if !infraIDPattern.MatchString(id) {
-			t.Errorf("infra ID %q does not match expected pattern", id)
-		}
-	})
-
-	t.Run("When name starts with digits it should strip leading digits", func(t *testing.T) {
-		id, err := generateCompliantInfraID("123abc")
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if !infraIDPattern.MatchString(id) {
-			t.Errorf("infra ID %q should start with a letter", id)
-		}
-	})
-
-	t.Run("When name sanitizes to empty it should fall back to 'hc' prefix", func(t *testing.T) {
-		id, err := generateCompliantInfraID("!!!")
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if len(id) < 3 || id[:2] != "hc" {
-			t.Errorf("expected infra ID to start with 'hc', got %q", id)
-		}
-	})
-
-	t.Run("When called twice it should produce different IDs", func(t *testing.T) {
-		id1, err := generateCompliantInfraID("cluster")
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		id2, err := generateCompliantInfraID("cluster")
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if id1 == id2 {
-			t.Errorf("expected unique IDs, both got %q", id1)
-		}
-	})
-}
-
 func TestValidateInfraID(t *testing.T) {
 	t.Run("When given a valid infra ID it should return no error", func(t *testing.T) {
 		for _, id := range []string{"abc", "my-infra", "a1b2c3", "a-1-b-2"} {
@@ -234,6 +150,15 @@ func TestValidateInfraID(t *testing.T) {
 		}
 	})
 
+	t.Run("When infra ID ends with a hyphen it should return error", func(t *testing.T) {
+		// The platform API's IAM validation rejects a trailing hyphen; the
+		// CLI must refuse it before any IAM resource is created.
+		err := validateInfraID("prod-")
+		if err == nil {
+			t.Error("expected error for infra ID ending with a hyphen")
+		}
+	})
+
 	t.Run("When infra ID contains uppercase letters it should return error", func(t *testing.T) {
 		err := validateInfraID("MyInfra")
 		if err == nil {
@@ -249,29 +174,84 @@ func TestValidateInfraID(t *testing.T) {
 	})
 }
 
-func validIAMOutput() *iam.CreateOutput {
-	return &iam.CreateOutput{
-		ProjectID:     "my-project",
-		ProjectNumber: "123456789",
-		InfraID:       "test-infra",
-		WorkloadIdentityPool: iam.WorkloadIdentityConfig{
-			PoolID:     "my-pool",
-			ProviderID: "my-provider",
+func validIAMReceipt() *iam.Receipt {
+	return &iam.Receipt{
+		CreateOutput: iam.CreateOutput{
+			ProjectID:     "my-project",
+			ProjectNumber: "123456789",
+			InfraID:       "test-infra",
+			WorkloadIdentityPool: iam.WorkloadIdentityConfig{
+				PoolID:     "my-pool",
+				ProviderID: "my-provider",
+			},
+			ServiceAccounts: map[string]string{
+				"ctrlplane-op":     "ctrlplane@my-project.iam.gserviceaccount.com",
+				"nodepool-mgmt":    "nodepool@my-project.iam.gserviceaccount.com",
+				"cloud-controller": "cloud-ctrl@my-project.iam.gserviceaccount.com",
+				"gcp-pd-csi":       "storage@my-project.iam.gserviceaccount.com",
+				"image-registry":   "registry@my-project.iam.gserviceaccount.com",
+				"cloud-network":    "network@my-project.iam.gserviceaccount.com",
+				// Every catalog-driven receipt carries the ingress-op
+				// account: the contract requires all components. Its
+				// presence is not the capability signal; --enable-ingress is.
+				"ingress-op": "ingress@my-project.iam.gserviceaccount.com",
+			},
 		},
-		ServiceAccounts: map[string]string{
-			"ctrlplane-op":     "ctrlplane@my-project.iam.gserviceaccount.com",
-			"nodepool-mgmt":    "nodepool@my-project.iam.gserviceaccount.com",
-			"cloud-controller": "cloud-ctrl@my-project.iam.gserviceaccount.com",
-			"gcp-pd-csi":       "storage@my-project.iam.gserviceaccount.com",
-			"image-registry":   "registry@my-project.iam.gserviceaccount.com",
-			"cloud-network":    "network@my-project.iam.gserviceaccount.com",
+		Status:          iam.ReceiptComplete,
+		Version:         "5.0.0",
+		ChannelGroup:    "stable",
+		ContractName:    "5.0.0",
+		ContractUID:     "11111111-2222-3333-4444-555555555555",
+		ContractDigest:  "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		PlanFingerprint: "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+		Plan: &plan.Plan{
+			WorkerServiceAccount: "123456789-compute@developer.gserviceaccount.com",
 		},
+	}
+}
+
+// writeReceiptFile marshals a receipt to <dir>/iam.json and returns its path.
+func writeReceiptFile(t *testing.T, dir string, receipt *iam.Receipt) string {
+	t.Helper()
+	data, err := json.Marshal(receipt)
+	if err != nil {
+		t.Fatalf("marshaling IAM receipt: %v", err)
+	}
+	path := filepath.Join(dir, "iam.json")
+	if err := os.WriteFile(path, data, 0644); err != nil {
+		t.Fatalf("writing IAM receipt: %v", err)
+	}
+	return path
+}
+
+// netFile writes a minimal network config to <dir>/net.json and returns its path.
+func netFile(t *testing.T, dir string) string {
+	t.Helper()
+	data, err := json.Marshal(map[string]string{
+		"region":      "us-east1",
+		"networkName": "net",
+		"subnetName":  "sub",
+	})
+	if err != nil {
+		t.Fatalf("marshaling network config: %v", err)
+	}
+	path := filepath.Join(dir, "net.json")
+	if err := os.WriteFile(path, data, 0644); err != nil {
+		t.Fatalf("writing network config: %v", err)
+	}
+	return path
+}
+
+func assertErrorMsgContains(t *testing.T, err error, substr string) {
+	t.Helper()
+	if err == nil || !strings.Contains(err.Error(), substr) {
+		t.Errorf("expected error containing %q, got %v", substr, err)
 	}
 }
 
 func TestAssemblePayload(t *testing.T) {
 	t.Run("When given valid inputs it should produce a correct cluster object", func(t *testing.T) {
-		iamOutput := validIAMOutput()
+		iamOutput := validIAMReceipt()
 		netOutput := &network.CreateOutput{NetworkName: "my-vpc", SubnetName: "my-subnet"}
 		opts := buildPayloadOptions{
 			clusterName:    "test-cluster",
@@ -325,10 +305,23 @@ func TestAssemblePayload(t *testing.T) {
 		if cluster.Spec.Platform.GCP.WorkloadIdentity.ServiceAccountsRef.ControlPlaneEmail != "ctrlplane@my-project.iam.gserviceaccount.com" {
 			t.Errorf("unexpected controlPlane email: %q", cluster.Spec.Platform.GCP.WorkloadIdentity.ServiceAccountsRef.ControlPlaneEmail)
 		}
+		if cluster.Spec.Platform.GCP.IAM == nil {
+			t.Fatal("expected spec.platform.gcp.iam to be non-nil")
+		}
+		if got := cluster.Spec.Platform.GCP.IAM.WorkerServiceAccount; got != "123456789-compute@developer.gserviceaccount.com" {
+			t.Errorf("expected worker service account from the plan, got %q", got)
+		}
+		if len(cluster.Spec.Platform.GCP.IAM.TemplateApplications) != 1 {
+			t.Fatalf("expected exactly one template application, got %d", len(cluster.Spec.Platform.GCP.IAM.TemplateApplications))
+		}
+		app := cluster.Spec.Platform.GCP.IAM.TemplateApplications[0]
+		if app.Name != "5.0.0" || app.UID != "11111111-2222-3333-4444-555555555555" || app.Digest != "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" {
+			t.Errorf("unexpected template application: %+v", app)
+		}
 	})
 
 	t.Run("When network config is missing networkName it should return error", func(t *testing.T) {
-		iamOutput := validIAMOutput()
+		iamOutput := validIAMReceipt()
 		netOutput := &network.CreateOutput{SubnetName: "sub"}
 		opts := buildPayloadOptions{clusterName: "cl", infraID: "cl", projectID: "proj", region: "us-east1", endpointAccess: "Private", oidcEndpoint: "https://oidc.test"}
 		_, err := assemblePayload(iamOutput, netOutput, opts)
@@ -338,11 +331,8 @@ func TestAssemblePayload(t *testing.T) {
 	})
 
 	t.Run("When IAM config is missing required service account it should return error", func(t *testing.T) {
-		iamOutput := &iam.CreateOutput{
-			ProjectID: "proj", ProjectNumber: "999",
-			WorkloadIdentityPool: iam.WorkloadIdentityConfig{PoolID: "p", ProviderID: "pr"},
-			ServiceAccounts:      map[string]string{},
-		}
+		iamOutput := validIAMReceipt()
+		iamOutput.ServiceAccounts = map[string]string{}
 		netOutput := &network.CreateOutput{NetworkName: "net", SubnetName: "sub"}
 		opts := buildPayloadOptions{clusterName: "cl", infraID: "cl", projectID: "proj", region: "us-east1", endpointAccess: "Private", oidcEndpoint: "https://oidc.test"}
 		_, err := assemblePayload(iamOutput, netOutput, opts)
@@ -356,7 +346,7 @@ func TestBuildPayloadFromConfigs(t *testing.T) {
 	t.Run("When given valid config files it should assemble payload", func(t *testing.T) {
 		dir := t.TempDir()
 
-		iamConfig := validIAMOutput()
+		iamConfig := validIAMReceipt()
 		iamConfig.InfraID = "my-infra"
 		iamFile := filepath.Join(dir, "iam.json")
 		iamData, err := json.Marshal(iamConfig)
@@ -410,7 +400,7 @@ func TestBuildPayloadFromConfigs(t *testing.T) {
 	t.Run("When network config projectId differs from IAM config it should return error", func(t *testing.T) {
 		dir := t.TempDir()
 
-		iamConfig := validIAMOutput()
+		iamConfig := validIAMReceipt()
 		iamConfig.ProjectID = "project-a"
 		iamFile := filepath.Join(dir, "iam.json")
 		iamData, _ := json.Marshal(iamConfig)
@@ -440,6 +430,116 @@ func TestBuildPayloadFromConfigs(t *testing.T) {
 		}
 	})
 
+	t.Run("When IAM config is a partial receipt it should be refused", func(t *testing.T) {
+		dir := t.TempDir()
+		receipt := validIAMReceipt()
+		receipt.Status = iam.ReceiptPartial
+		iamFile := writeReceiptFile(t, dir, receipt)
+
+		_, err := buildPayloadFromConfigs(iamFile, netFile(t, dir), buildPayloadOptions{clusterName: "cl", infraID: "cl", oidcEndpoint: "https://oidc.test"})
+		if err == nil {
+			t.Fatal("expected error for partial receipt")
+		}
+		assertErrorMsgContains(t, err, "partial")
+		assertErrorMsgContains(t, err, "re-run 'gcphcpctl iam create")
+	})
+
+	t.Run("When --project differs from the IAM receipt it should return error", func(t *testing.T) {
+		dir := t.TempDir()
+		iamFile := writeReceiptFile(t, dir, validIAMReceipt())
+
+		_, err := buildPayloadFromConfigs(iamFile, netFile(t, dir), buildPayloadOptions{
+			clusterName:  "cl",
+			infraID:      "cl",
+			projectID:    "other-project",
+			oidcEndpoint: "https://oidc.test",
+		})
+		if err == nil {
+			t.Fatal("expected error for receipt project mismatch")
+		}
+		assertErrorMsgContains(t, err, "IAM config projectId \"my-project\" does not match --project \"other-project\"")
+	})
+
+	t.Run("When --project is absent it should adopt the IAM receipt's project", func(t *testing.T) {
+		dir := t.TempDir()
+		iamFile := writeReceiptFile(t, dir, validIAMReceipt())
+
+		cluster, err := buildPayloadFromConfigs(iamFile, netFile(t, dir), buildPayloadOptions{clusterName: "cl", infraID: "cl", oidcEndpoint: "https://oidc.test"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cluster.Spec.Platform.GCP.ProjectID != "my-project" {
+			t.Fatalf("project = %q, want the receipt's my-project", cluster.Spec.Platform.GCP.ProjectID)
+		}
+	})
+
+	t.Run("When IAM config is a blocked receipt it should be refused", func(t *testing.T) {
+		dir := t.TempDir()
+		receipt := validIAMReceipt()
+		receipt.Status = iam.ReceiptBlocked
+		iamFile := writeReceiptFile(t, dir, receipt)
+
+		_, err := buildPayloadFromConfigs(iamFile, netFile(t, dir), buildPayloadOptions{clusterName: "cl", infraID: "cl", oidcEndpoint: "https://oidc.test"})
+		if err == nil {
+			t.Fatal("expected error for blocked receipt")
+		}
+		assertErrorMsgContains(t, err, "blocked")
+		assertErrorMsgContains(t, err, "re-run 'gcphcpctl iam create")
+	})
+
+	t.Run("When IAM config is a legacy file without status it should be refused", func(t *testing.T) {
+		dir := t.TempDir()
+		receipt := validIAMReceipt()
+		receipt.Status = ""
+		iamFile := writeReceiptFile(t, dir, receipt)
+
+		_, err := buildPayloadFromConfigs(iamFile, netFile(t, dir), buildPayloadOptions{clusterName: "cl", infraID: "cl", oidcEndpoint: "https://oidc.test"})
+		if err == nil {
+			t.Fatal("expected error for legacy IAM config")
+		}
+		assertErrorMsgContains(t, err, "predates the catalog-driven flow")
+	})
+
+	t.Run("When IAM config has an unknown status it should be refused", func(t *testing.T) {
+		dir := t.TempDir()
+		receipt := validIAMReceipt()
+		receipt.Status = "finished"
+		iamFile := writeReceiptFile(t, dir, receipt)
+
+		_, err := buildPayloadFromConfigs(iamFile, netFile(t, dir), buildPayloadOptions{clusterName: "cl", infraID: "cl", oidcEndpoint: "https://oidc.test"})
+		if err == nil {
+			t.Fatal("expected error for unknown receipt status")
+		}
+		assertErrorMsgContains(t, err, "unknown receipt status")
+	})
+
+	t.Run("When IAM config is missing contract pinning it should be refused", func(t *testing.T) {
+		dir := t.TempDir()
+		receipt := validIAMReceipt()
+		receipt.ContractUID = ""
+		receipt.PlanFingerprint = ""
+		iamFile := writeReceiptFile(t, dir, receipt)
+
+		_, err := buildPayloadFromConfigs(iamFile, netFile(t, dir), buildPayloadOptions{clusterName: "cl", infraID: "cl", oidcEndpoint: "https://oidc.test"})
+		if err == nil {
+			t.Fatal("expected error for corrupt receipt")
+		}
+		assertErrorMsgContains(t, err, "missing contract pinning")
+	})
+
+	t.Run("When IAM config is missing the rendered plan it should be refused", func(t *testing.T) {
+		dir := t.TempDir()
+		receipt := validIAMReceipt()
+		receipt.Plan = nil
+		iamFile := writeReceiptFile(t, dir, receipt)
+
+		_, err := buildPayloadFromConfigs(iamFile, netFile(t, dir), buildPayloadOptions{clusterName: "cl", infraID: "cl", oidcEndpoint: "https://oidc.test"})
+		if err == nil {
+			t.Fatal("expected error for receipt without plan")
+		}
+		assertErrorMsgContains(t, err, "missing the rendered plan")
+	})
+
 	t.Run("When IAM config file does not exist it should return error", func(t *testing.T) {
 		opts := buildPayloadOptions{clusterName: "cl", infraID: "cl", oidcEndpoint: "https://oidc.test"}
 		_, err := buildPayloadFromConfigs("/nonexistent/iam.json", "", opts)
@@ -449,9 +549,8 @@ func TestBuildPayloadFromConfigs(t *testing.T) {
 	})
 }
 
-
 func TestAssemblePayloadIngress(t *testing.T) {
-	const ingressEmail = "test-infra-ingress-op@my-project.iam.gserviceaccount.com"
+	const ingressEmail = "ingress@my-project.iam.gserviceaccount.com"
 
 	opts := func() buildPayloadOptions {
 		return buildPayloadOptions{
@@ -467,8 +566,8 @@ func TestAssemblePayloadIngress(t *testing.T) {
 	}
 	netOutput := &network.CreateOutput{NetworkName: "my-vpc", SubnetName: "my-subnet"}
 
-	t.Run("When the IAM config has no ingress account it should omit ingressEmail", func(t *testing.T) {
-		cluster, err := assemblePayload(validIAMOutput(), netOutput, opts())
+	t.Run("When enable-ingress is not passed it should omit ingressEmail even though the receipt carries the account", func(t *testing.T) {
+		cluster, err := assemblePayload(validIAMReceipt(), netOutput, opts())
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -485,11 +584,11 @@ func TestAssemblePayloadIngress(t *testing.T) {
 		}
 	})
 
-	t.Run("When the IAM config has the ingress account it should set ingressEmail", func(t *testing.T) {
-		iamOutput := validIAMOutput()
-		iamOutput.ServiceAccounts[iam.IngressServiceAccountName] = ingressEmail
+	t.Run("When enable-ingress is passed it should set ingressEmail", func(t *testing.T) {
+		o := opts()
+		o.enableIngress = true
 
-		cluster, err := assemblePayload(iamOutput, netOutput, opts())
+		cluster, err := assemblePayload(validIAMReceipt(), netOutput, o)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -510,28 +609,15 @@ func TestAssemblePayloadIngress(t *testing.T) {
 		}
 	})
 
-	t.Run("When enable-ingress is set without an ingress account it should fail", func(t *testing.T) {
+	t.Run("When enable-ingress is passed but the receipt has no ingress account it should fail", func(t *testing.T) {
+		iamOutput := validIAMReceipt()
+		delete(iamOutput.ServiceAccounts, iam.IngressServiceAccountName)
 		o := opts()
 		o.enableIngress = true
 
-		_, err := assemblePayload(validIAMOutput(), netOutput, o)
-		if err == nil || !strings.Contains(err.Error(), "iam create --enable-ingress") {
+		_, err := assemblePayload(iamOutput, netOutput, o)
+		if err == nil || !strings.Contains(err.Error(), iam.IngressServiceAccountName) || !strings.Contains(err.Error(), "iam create") {
 			t.Fatalf("expected an actionable ingress service account error, got %v", err)
-		}
-	})
-
-	t.Run("When enable-ingress is set and the IAM config has the account it should succeed", func(t *testing.T) {
-		iamOutput := validIAMOutput()
-		iamOutput.ServiceAccounts[iam.IngressServiceAccountName] = ingressEmail
-		o := opts()
-		o.enableIngress = true
-
-		cluster, err := assemblePayload(iamOutput, netOutput, o)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if cluster.Spec.Platform.GCP.WorkloadIdentity.ServiceAccountsRef.IngressEmail == nil {
-			t.Error("expected ingressEmail to be set")
 		}
 	})
 }
@@ -543,10 +629,11 @@ func TestBuildPayloadFromConfigsIngress(t *testing.T) {
 		t.Helper()
 		dir := t.TempDir()
 
-		iamConfig := validIAMOutput()
+		iamConfig := validIAMReceipt()
 		iamConfig.InfraID = "my-infra"
-		if withIngress {
-			iamConfig.ServiceAccounts[iam.IngressServiceAccountName] = ingressEmail
+		iamConfig.ServiceAccounts[iam.IngressServiceAccountName] = ingressEmail
+		if !withIngress {
+			delete(iamConfig.ServiceAccounts, iam.IngressServiceAccountName)
 		}
 		iamData, err := json.Marshal(iamConfig)
 		if err != nil {
@@ -582,10 +669,24 @@ func TestBuildPayloadFromConfigsIngress(t *testing.T) {
 		channelGroup:   "stable",
 	}
 
-	t.Run("When the IAM config file carries the ingress account it should set ingressEmail", func(t *testing.T) {
+	t.Run("When enable-ingress is not passed it should omit ingressEmail even though the receipt carries the account", func(t *testing.T) {
 		iamFile, netFile := writeConfigs(t, true)
 
 		cluster, err := buildPayloadFromConfigs(iamFile, netFile, opts)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got := cluster.Spec.Platform.GCP.WorkloadIdentity.ServiceAccountsRef.IngressEmail; got != nil {
+			t.Errorf("expected ingressEmail to be nil, got %q", *got)
+		}
+	})
+
+	t.Run("When enable-ingress is passed it should set ingressEmail from the receipt", func(t *testing.T) {
+		iamFile, netFile := writeConfigs(t, true)
+		withFlag := opts
+		withFlag.enableIngress = true
+
+		cluster, err := buildPayloadFromConfigs(iamFile, netFile, withFlag)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -598,32 +699,20 @@ func TestBuildPayloadFromConfigsIngress(t *testing.T) {
 		}
 	})
 
-	t.Run("When the IAM config file has no ingress account it should omit ingressEmail", func(t *testing.T) {
-		iamFile, netFile := writeConfigs(t, false)
-
-		cluster, err := buildPayloadFromConfigs(iamFile, netFile, opts)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if got := cluster.Spec.Platform.GCP.WorkloadIdentity.ServiceAccountsRef.IngressEmail; got != nil {
-			t.Errorf("expected ingressEmail to be nil, got %q", *got)
-		}
-	})
-
-	t.Run("When enable-ingress is set but the IAM config file has no ingress account it should fail", func(t *testing.T) {
+	t.Run("When enable-ingress is passed but the IAM config file has no ingress account it should fail", func(t *testing.T) {
 		iamFile, netFile := writeConfigs(t, false)
 		withFlag := opts
 		withFlag.enableIngress = true
 
 		_, err := buildPayloadFromConfigs(iamFile, netFile, withFlag)
-		if err == nil || !strings.Contains(err.Error(), "iam create --enable-ingress") {
+		if err == nil || !strings.Contains(err.Error(), iam.IngressServiceAccountName) || !strings.Contains(err.Error(), "iam create") {
 			t.Fatalf("expected an actionable ingress service account error, got %v", err)
 		}
 	})
 
-	t.Run("When the IAM config carries a whitespace-only ingress account it should omit ingressEmail", func(t *testing.T) {
+	t.Run("When enable-ingress is passed and the receipt carries a whitespace-only ingress account it should fail", func(t *testing.T) {
 		dir := t.TempDir()
-		iamConfig := validIAMOutput()
+		iamConfig := validIAMReceipt()
 		iamConfig.InfraID = "my-infra"
 		iamConfig.ServiceAccounts[iam.IngressServiceAccountName] = "   "
 		iamData, err := json.Marshal(iamConfig)
@@ -646,13 +735,12 @@ func TestBuildPayloadFromConfigsIngress(t *testing.T) {
 		if err := os.WriteFile(netFile, netData, 0644); err != nil {
 			t.Fatalf("writing network config: %v", err)
 		}
+		withFlag := opts
+		withFlag.enableIngress = true
 
-		cluster, err := buildPayloadFromConfigs(iamFile, netFile, opts)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if got := cluster.Spec.Platform.GCP.WorkloadIdentity.ServiceAccountsRef.IngressEmail; got != nil {
-			t.Errorf("expected ingressEmail to be nil, got %q", *got)
+		_, err = buildPayloadFromConfigs(iamFile, netFile, withFlag)
+		if err == nil || !strings.Contains(err.Error(), iam.IngressServiceAccountName) {
+			t.Fatalf("expected an ingress service account error, got %v", err)
 		}
 	})
 }
@@ -668,4 +756,3 @@ func TestNewCreateCmdEnableIngressFlag(t *testing.T) {
 		t.Errorf("expected enable-ingress to default to false, got %q", flag.DefValue)
 	}
 }
-

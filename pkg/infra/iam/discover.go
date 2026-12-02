@@ -1,0 +1,351 @@
+package iam
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"sort"
+	"strings"
+
+	cloudresourcemanager "google.golang.org/api/cloudresourcemanager/v1"
+	iamv1 "google.golang.org/api/iam/v1"
+)
+
+// workerActAsRole is the fixed role the planner grants component accounts
+// on the exact worker service account.
+const workerActAsRole = "roles/iam.serviceAccountUser"
+
+// discoverClient is the read seam of teardown discovery: everything the
+// namespace closure needs, nothing else. *gcpiam.Client is the only
+// production implementation.
+type discoverClient interface {
+	GetProjectNumber(ctx context.Context) (int64, error)
+	ListProjectRoles(ctx context.Context) ([]*iamv1.Role, error)
+	ListServiceAccounts(ctx context.Context) ([]*iamv1.ServiceAccount, error)
+	ListWorkloadIdentityPools(ctx context.Context) ([]*iamv1.WorkloadIdentityPool, error)
+	ListWorkloadIdentityProviders(ctx context.Context, poolResource string) ([]*iamv1.WorkloadIdentityPoolProvider, error)
+	GetProjectIAMPolicy(ctx context.Context) (*cloudresourcemanager.Policy, error)
+	GetServiceAccountIAMPolicy(ctx context.Context, resource string) (*iamv1.Policy, error)
+}
+
+// PoolTeardown is one discovered workload identity pool and its providers.
+type PoolTeardown struct {
+	// ID is the pool identifier.
+	ID string `json:"id"`
+	// Providers are the provider identifiers under the pool.
+	Providers []string `json:"providers"`
+}
+
+// BindingTeardown is one project-scoped binding on an installation role,
+// removed wholesale with the role.
+type BindingTeardown struct {
+	// Role is the full role resource name.
+	Role string `json:"role"`
+	// Members are the bound principals.
+	Members []string `json:"members"`
+}
+
+// UnconfirmedResource is a resource whose identifier resembles the
+// installation's namespace but whose recorded identity does not confirm
+// ownership. It is reported for manual inspection and never removed.
+type UnconfirmedResource struct {
+	// Kind is the resource kind (service account, workload identity pool).
+	Kind string `json:"kind"`
+	// ID is the resource identifier.
+	ID string `json:"id"`
+	// Detail explains why ownership could not be confirmed.
+	Detail string `json:"detail"`
+}
+
+// TeardownManifest is the complete found set of one installation's IAM in
+// the project: everything the namespace closure identifies, before any
+// removal. It is the confirmation document — the customer sees exactly
+// this list and confirms before anything is deleted.
+type TeardownManifest struct {
+	// ProjectID is the customer project.
+	ProjectID string `json:"projectId"`
+	// ProjectNumber is the customer project number.
+	ProjectNumber string `json:"projectNumber"`
+	// InfraID is the installation identifier.
+	InfraID string `json:"infraId"`
+	// WorkerServiceAccount is the exact default Compute worker account; it
+	// is never deleted, only stripped of this installation's members.
+	WorkerServiceAccount string `json:"workerServiceAccount"`
+	// Roles are the installation's live custom-role IDs.
+	Roles []string `json:"customRoles"`
+	// TombstonedRoles are the installation's soft-deleted custom-role IDs;
+	// already deleted, listed for visibility only.
+	TombstonedRoles []string `json:"tombstonedCustomRoles,omitempty"`
+	// ServiceAccounts are the installation's component account emails.
+	ServiceAccounts []string `json:"serviceAccounts"`
+	// Pools are the installation's workload identity pools and providers.
+	Pools []PoolTeardown `json:"workloadIdentityPools"`
+	// TombstonedPools are the installation's soft-deleted workload
+	// identity pool IDs; already deleted, listed for visibility only —
+	// the reserved name blocks reusing the infra ID until Google purges it.
+	TombstonedPools []string `json:"tombstonedWorkloadIdentityPools,omitempty"`
+	// ProjectBindings are the project-policy bindings held by the
+	// installation's roles; they are removed with the roles.
+	ProjectBindings []BindingTeardown `json:"projectBindings"`
+	// WorkerGrantMembers are this installation's members on the shared
+	// worker service account's actAs binding; siblings' members stay.
+	WorkerGrantMembers []string `json:"workerGrantMembers"`
+	// Unconfirmed are resources whose names resemble this installation's
+	// namespace but whose recorded identity does not prove ownership; they
+	// are reported for manual inspection and never removed.
+	Unconfirmed []UnconfirmedResource `json:"unconfirmed,omitempty"`
+}
+
+// Empty reports whether the manifest found nothing to remove.
+func (m *TeardownManifest) Empty() bool {
+	return len(m.Roles) == 0 && len(m.TombstonedRoles) == 0 &&
+		len(m.ServiceAccounts) == 0 && len(m.Pools) == 0 &&
+		len(m.TombstonedPools) == 0 &&
+		len(m.ProjectBindings) == 0 && len(m.WorkerGrantMembers) == 0
+}
+
+// DiscoverTeardown finds every IAM resource attributable to one
+// installation in the project, from the infra ID alone. Destroy is
+// CR-less by design: the control plane needs this IAM to tear down its own
+// resources, so the cluster (and its CR) is always gone by the time
+// teardown runs. The installation's namespace is the closure:
+//
+//   - custom roles whose ID embeds the hex-encoded infra ID,
+//   - service accounts and pools carrying the installation's ownership
+//     stamp in their description,
+//   - project-policy bindings on those roles,
+//   - this installation's members on the shared worker account.
+//
+// Ownership of accounts, pools and providers is proven by the description
+// stamp the CLI writes at create time, not by the resource name: names
+// alone cannot prove it, because infra IDs share the alphabet of their
+// derived names and one infra ID can be a hyphen-prefix of another ("abc"
+// vs "abc-def") — "abc-def-cloud-controller" is a valid name for either
+// installation. A resource whose name resembles the namespace but carries
+// no matching stamp is reported as unconfirmed for manual inspection and
+// never removed. Custom roles are the exception: their IDs embed the
+// hex-encoded infra ID, and hex encodings are self-delimiting (the
+// encoding of a prefix ID is always followed by a hex digit inside a
+// longer one), so the name match is unambiguous there.
+func DiscoverTeardown(ctx context.Context, cloud discoverClient, projectID, infraID string) (*TeardownManifest, error) {
+	projectNumber, err := cloud.GetProjectNumber(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("reading project number: %w", err)
+	}
+	manifest := &TeardownManifest{
+		ProjectID:            projectID,
+		ProjectNumber:        fmt.Sprintf("%d", projectNumber),
+		InfraID:              infraID,
+		WorkerServiceAccount: fmt.Sprintf("%d-compute@developer.gserviceaccount.com", projectNumber),
+	}
+
+	roles, err := cloud.ListProjectRoles(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("listing project custom roles: %w", err)
+	}
+	for _, role := range roles {
+		id := roleID(role.Name)
+		if !containsBounded(id, hexEncodeInfraID(infraID), isHexDigit) {
+			continue
+		}
+		if role.Deleted {
+			manifest.TombstonedRoles = append(manifest.TombstonedRoles, id)
+		} else {
+			manifest.Roles = append(manifest.Roles, id)
+		}
+	}
+
+	accounts, err := cloud.ListServiceAccounts(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("listing project service accounts: %w", err)
+	}
+	roleSet := make(map[string]bool, len(manifest.Roles))
+	for _, id := range manifest.Roles {
+		roleSet[id] = true
+	}
+	accountSet := map[string]bool{}
+	for _, account := range accounts {
+		local := account.Email
+		if at := strings.IndexByte(account.Email, '@'); at > 0 {
+			local = account.Email[:at]
+		}
+		stamped := stampedInstallation(account.Description, accountOwnershipStamp)
+		switch {
+		case stamped == infraID:
+			// The create-time stamp is the ownership proof.
+			manifest.ServiceAccounts = append(manifest.ServiceAccounts, account.Email)
+			accountSet[account.Email] = true
+		case containsBounded(local, infraID, isAlnum):
+			manifest.Unconfirmed = append(manifest.Unconfirmed, unconfirmedFinding("service account", account.Email, stamped))
+		}
+	}
+
+	pools, err := cloud.ListWorkloadIdentityPools(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("listing workload identity pools: %w", err)
+	}
+	for _, pool := range pools {
+		poolID := resourceID(pool.Name)
+		stamped := stampedInstallation(pool.Description, clusterOwnershipStamp)
+		if pool.State == "DELETED" {
+			// A soft-deleted pool is already gone and takes its providers
+			// with it; its name stays reserved. List it for visibility so
+			// the operator knows the infra ID cannot be reused yet.
+			if stamped == infraID {
+				manifest.TombstonedPools = append(manifest.TombstonedPools, poolID)
+			}
+			continue
+		}
+		if stamped != infraID {
+			if containsBounded(poolID, infraID, isAlnum) {
+				manifest.Unconfirmed = append(manifest.Unconfirmed, unconfirmedFinding("workload identity pool", poolID, stamped))
+			}
+			continue
+		}
+		teardown := PoolTeardown{ID: poolID}
+		providers, err := cloud.ListWorkloadIdentityProviders(ctx, pool.Name)
+		if err != nil {
+			return nil, fmt.Errorf("listing providers under pool %s: %w", teardown.ID, err)
+		}
+		for _, provider := range providers {
+			if provider.State != "DELETED" {
+				teardown.Providers = append(teardown.Providers, resourceID(provider.Name))
+			}
+		}
+		sort.Strings(teardown.Providers)
+		manifest.Pools = append(manifest.Pools, teardown)
+	}
+
+	policy, err := cloud.GetProjectIAMPolicy(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("reading project IAM policy: %w", err)
+	}
+	for _, binding := range policy.Bindings {
+		if !roleSet[roleID(binding.Role)] {
+			continue
+		}
+		manifest.ProjectBindings = append(manifest.ProjectBindings, BindingTeardown{
+			Role:    binding.Role,
+			Members: append([]string{}, binding.Members...),
+		})
+	}
+
+	// The shared worker account: strip only this installation's members —
+	// the discovered component accounts holding actAs on it. Sibling
+	// installations' members are out of scope and untouched. The worker
+	// account may already be gone (Compute API never enabled, or the
+	// project default replaced); its grants vanished with it.
+	workerPolicy, err := cloud.GetServiceAccountIAMPolicy(ctx, fmt.Sprintf("projects/%s/serviceAccounts/%s", projectID, manifest.WorkerServiceAccount))
+	if err != nil && !isNotFoundError(err) {
+		return nil, fmt.Errorf("reading worker service-account IAM policy: %w", err)
+	}
+	if workerPolicy != nil {
+		for _, binding := range workerPolicy.Bindings {
+			if binding.Role != workerActAsRole {
+				continue
+			}
+			for _, member := range binding.Members {
+				email := strings.TrimPrefix(member, "serviceAccount:")
+				if accountSet[email] {
+					manifest.WorkerGrantMembers = append(manifest.WorkerGrantMembers, member)
+				}
+			}
+		}
+	}
+
+	sort.Strings(manifest.Roles)
+	sort.Strings(manifest.TombstonedRoles)
+	sort.Strings(manifest.TombstonedPools)
+	sort.Strings(manifest.ServiceAccounts)
+	sort.Strings(manifest.WorkerGrantMembers)
+	sort.Slice(manifest.Unconfirmed, func(i, j int) bool {
+		if manifest.Unconfirmed[i].Kind != manifest.Unconfirmed[j].Kind {
+			return manifest.Unconfirmed[i].Kind < manifest.Unconfirmed[j].Kind
+		}
+		return manifest.Unconfirmed[i].ID < manifest.Unconfirmed[j].ID
+	})
+	return manifest, nil
+}
+
+// Ownership stamps the CLI writes into resource descriptions at create
+// time. They are the proof of installation ownership discovery relies on:
+// names alone cannot prove it, because infra IDs share the alphabet of
+// their derived names and one infra ID can be a hyphen-prefix of another.
+var (
+	// accountOwnershipStamp matches component service-account descriptions.
+	accountOwnershipStamp = regexp.MustCompile(`^OpenShift Hosted Control Plane installation ([a-z0-9-]+) component `)
+	// clusterOwnershipStamp matches pool and provider descriptions.
+	clusterOwnershipStamp = regexp.MustCompile(`^(?:Workload Identity Pool|OIDC Provider) for HyperShift cluster ([a-z0-9-]+)$`)
+)
+
+// stampedInstallation returns the installation identifier recorded in a
+// resource description, or "" when the description carries no stamp.
+func stampedInstallation(description string, stamp *regexp.Regexp) string {
+	match := stamp.FindStringSubmatch(description)
+	if len(match) != 2 {
+		return ""
+	}
+	return match[1]
+}
+
+// unconfirmedFinding describes a resource whose identifier resembles this
+// installation's namespace but whose recorded identity does not prove
+// ownership: either it carries no stamp at all, or it is stamped for a
+// different installation. Either way it is never removed by teardown.
+func unconfirmedFinding(kind, id, stamped string) UnconfirmedResource {
+	detail := "carries no installation ownership stamp"
+	if stamped != "" {
+		detail = fmt.Sprintf("is stamped for installation %s", stamped)
+	}
+	return UnconfirmedResource{Kind: kind, ID: id, Detail: detail}
+}
+
+// containsBounded reports whether identifier contains the marker as a
+// whole segment: at least one occurrence must be preceded and followed by
+// a character outside the delimiter class (or the identifier's boundary).
+// It proves resemblance, never ownership — a hyphen inside infra IDs means
+// one installation's ID can be a segment of another's resource names
+// ("abc" vs "abc-def-..."), which is why selection relies on ownership
+// stamps and this matcher only gates the unconfirmed report (and the
+// self-delimiting hex-encoded custom-role IDs).
+func containsBounded(identifier, marker string, isDelimiter func(byte) bool) bool {
+	if marker == "" {
+		return false
+	}
+	for at := 0; at+len(marker) <= len(identifier); at++ {
+		if identifier[at:at+len(marker)] != marker {
+			continue
+		}
+		before := at == 0 || !isDelimiter(identifier[at-1])
+		after := at+len(marker) == len(identifier) || !isDelimiter(identifier[at+len(marker)])
+		if before && after {
+			return true
+		}
+	}
+	return false
+}
+
+// isAlnum reports whether the byte is a lowercase identifier character.
+func isAlnum(b byte) bool { return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') }
+
+// isHexDigit reports whether the byte is a hexadecimal digit.
+func isHexDigit(b byte) bool { return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') }
+
+// resourceID extracts the final path segment of a full resource name.
+func resourceID(name string) string {
+	if at := strings.LastIndexByte(name, '/'); at >= 0 {
+		return name[at+1:]
+	}
+	return name
+}
+
+// hexEncodeInfraID renders the infra ID as hexadecimal bytes, matching the
+// planner's role-identifier encoding.
+func hexEncodeInfraID(infraID string) string {
+	const hexDigits = "0123456789abcdef"
+	out := make([]byte, 0, len(infraID)*2)
+	for i := 0; i < len(infraID); i++ {
+		out = append(out, hexDigits[infraID[i]>>4], hexDigits[infraID[i]&0x0f])
+	}
+	return string(out)
+}

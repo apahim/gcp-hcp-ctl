@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 
+	"github.com/openshift-online/gcp-hcp-ctl/internal/exit"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/cli/auth"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/cluster"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/config"
@@ -18,6 +19,7 @@ import (
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/role"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/rolebinding"
 	versions "github.com/openshift-online/gcp-hcp-ctl/pkg/version"
+	"github.com/openshift-online/gcp-hcp-ctl/pkg/wifconfigtemplate"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -81,6 +83,7 @@ Configuration priority: CLI flags > environment variables > config file (~/.gcph
 		network.NewNetworkCmd(),
 		role.NewRoleCmd(),
 		platformrole.NewPlatformRoleCmd(),
+		wifconfigtemplate.NewWIFConfigTemplateCmd(),
 		rolebinding.NewRoleBindingCmd(),
 		cluster.NewClusterCmd(cfg),
 		nodepool.NewNodePoolCmd(cfg),
@@ -89,6 +92,13 @@ Configuration priority: CLI flags > environment variables > config file (~/.gcph
 		newVersionCmd(),
 		newCompletionCmd(root),
 	)
+
+	// Flag parse errors (unknown flags, invalid values) are usage errors:
+	// the command never ran, so they exit 2 — never colliding with commands
+	// whose documented exit 1 means a result (drift found, aborted).
+	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
+		return &exit.Error{Code: 2, Err: err}
+	})
 	return root
 }
 
