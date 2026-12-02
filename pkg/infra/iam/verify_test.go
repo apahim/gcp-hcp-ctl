@@ -241,6 +241,9 @@ func TestVerifyDrift(t *testing.T) {
 		name   string
 		mutate func(t *testing.T, cluster *gcpv1.Cluster, cloud *fakeVerifyCloud, rendered *plan.Plan)
 		find   func(v *Verification) (string, bool)
+		// expectInSync marks cases whose mutation is not drift; the runner
+		// skips the out-of-sync assertion for them.
+		expectInSync bool
 	}{
 		{
 			name: "missing custom role",
@@ -332,6 +335,71 @@ func TestVerifyDrift(t *testing.T) {
 			},
 		},
 		{
+			name: "conditional project grant does not satisfy the plan",
+			mutate: func(t *testing.T, _ *gcpv1.Cluster, cloud *fakeVerifyCloud, _ *plan.Plan) {
+				cloud.projectPolicy.Bindings[0].Condition = &cloudresourcemanager.Expr{Expression: "false"}
+			},
+			find: func(v *Verification) (string, bool) {
+				for _, g := range v.Grants {
+					if g.On == "project" && g.Status == StatusMissing && strings.Contains(g.Detail, "conditional binding") {
+						return g.Member, true
+					}
+				}
+				return "", false
+			},
+		},
+		{
+			name: "conditional WIF grant does not satisfy the plan",
+			mutate: func(t *testing.T, _ *gcpv1.Cluster, cloud *fakeVerifyCloud, rendered *plan.Plan) {
+				resource := fmt.Sprintf("projects/%s/serviceAccounts/%s", rendered.ProjectID, rendered.WorkloadIdentityBindings[0].ServiceAccountEmail)
+				cloud.accountPolicies[resource].Bindings[0].Condition = &iamv1.Expr{
+					Expression: `request.time < timestamp("2020-01-01T00:00:00Z")`,
+					Title:      "expired",
+				}
+			},
+			find: func(v *Verification) (string, bool) {
+				for _, g := range v.Grants {
+					if g.On != "project" && g.On != v.Worker.ID && g.Status == StatusMissing && strings.Contains(g.Detail, "conditional binding") {
+						return g.Member, true
+					}
+				}
+				return "", false
+			},
+		},
+		{
+			name: "conditional worker actAs grant does not satisfy the plan",
+			mutate: func(t *testing.T, _ *gcpv1.Cluster, cloud *fakeVerifyCloud, rendered *plan.Plan) {
+				resource := fmt.Sprintf("projects/%s/serviceAccounts/%s", rendered.ProjectID, rendered.WorkerServiceAccount)
+				cloud.accountPolicies[resource].Bindings[0].Condition = &iamv1.Expr{Expression: "false"}
+			},
+			find: func(v *Verification) (string, bool) {
+				for _, g := range v.Grants {
+					if g.On == v.Worker.ID && g.Status == StatusMissing && strings.Contains(g.Detail, "conditional binding") {
+						return g.Member, true
+					}
+				}
+				return "", false
+			},
+		},
+		{
+			name: "conditional binding alongside the unconditional one still matches",
+			mutate: func(t *testing.T, _ *gcpv1.Cluster, cloud *fakeVerifyCloud, _ *plan.Plan) {
+				b := cloud.projectPolicy.Bindings[0]
+				conditional := *b
+				conditional.Condition = &cloudresourcemanager.Expr{Expression: "false"}
+				cloud.projectPolicy.Bindings = append(cloud.projectPolicy.Bindings, &conditional)
+			},
+			find: func(v *Verification) (string, bool) {
+				for _, g := range v.Grants {
+					if strings.Contains(g.Detail, "conditional binding") {
+						return g.Member, false
+					}
+				}
+				return "", v.InSync
+			},
+			expectInSync: true,
+		},
+		{
 			name: "missing WIF binding member",
 			mutate: func(t *testing.T, _ *gcpv1.Cluster, cloud *fakeVerifyCloud, rendered *plan.Plan) {
 				resource := fmt.Sprintf("projects/%s/serviceAccounts/%s", rendered.ProjectID, rendered.WorkloadIdentityBindings[0].ServiceAccountEmail)
@@ -392,6 +460,7 @@ func TestVerifyDrift(t *testing.T) {
 				}
 				return "", v.InSync
 			},
+			expectInSync: true,
 		},
 		{
 			name: "wiring pool mismatch",
@@ -438,6 +507,7 @@ func TestVerifyDrift(t *testing.T) {
 				}
 				return "", false
 			},
+			expectInSync: true,
 		},
 		{
 			name: "missing worker service account",
@@ -472,7 +542,7 @@ func TestVerifyDrift(t *testing.T) {
 			if !found {
 				t.Fatalf("finding for %q not reported: %+v", id, verification)
 			}
-			if tt.name != "worker actAs grant held by another installation is not drift" && tt.name != "wiring ingress email set and matching" && verification.InSync {
+			if !tt.expectInSync && verification.InSync {
 				t.Fatalf("expected drift, verification is in sync")
 			}
 		})

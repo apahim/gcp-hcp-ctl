@@ -582,20 +582,28 @@ func (o *VerifyOptions) checkProjectGrants(verification *Verification, policy *c
 	for _, role := range roles {
 		want := expected.projectRoles[role]
 		actual := map[string]bool{}
+		unconditional := map[string]bool{}
 		for _, binding := range policy.Bindings {
 			if binding.Role != role {
 				continue
 			}
 			for _, member := range binding.Members {
 				actual[member] = true
+				if !crmBindingConditional(binding) {
+					unconditional[member] = true
+				}
 			}
 		}
 		members := sortedSet(want)
 		for _, member := range members {
 			finding := GrantVerification{Member: member, Role: role, On: "project"}
-			if actual[member] {
+			switch {
+			case unconditional[member]:
 				finding.Status = StatusMatches
-			} else {
+			case actual[member]:
+				finding.Status = StatusMissing
+				finding.Detail = conditionalBindingDetail
+			default:
 				finding.Status = StatusMissing
 			}
 			verification.Grants = append(verification.Grants, finding)
@@ -633,8 +641,8 @@ func (o *VerifyOptions) checkWIFGrants(ctx context.Context, verification *Verifi
 		}
 		for _, role := range sortedRoles(bindings) {
 			want := membersOfRole(bindings, role)
-			actual := iamPolicyMembers(policy, role)
-			o.recordGrantDiff(verification, want, actual, role, email, "principal is federated to this installation account without a planned binding")
+			actual, unconditional := iamPolicyMembers(policy, role)
+			o.recordGrantDiff(verification, want, actual, unconditional, role, email, "principal is federated to this installation account without a planned binding")
 		}
 	}
 }
@@ -654,12 +662,16 @@ func (o *VerifyOptions) checkWorkerGrants(ctx context.Context, verification *Ver
 	}
 	for _, role := range sortedRoles(expected.workerGrants) {
 		want := membersOfRole(expected.workerGrants, role)
-		actual := iamPolicyMembers(policy, role)
+		actual, unconditional := iamPolicyMembers(policy, role)
 		for _, member := range sortedSet(want) {
 			finding := GrantVerification{Member: member, Role: role, On: worker}
-			if actual[member] {
+			switch {
+			case unconditional[member]:
 				finding.Status = StatusMatches
-			} else {
+			case actual[member]:
+				finding.Status = StatusMissing
+				finding.Detail = conditionalBindingDetail
+			default:
 				finding.Status = StatusMissing
 			}
 			verification.Grants = append(verification.Grants, finding)
@@ -668,13 +680,19 @@ func (o *VerifyOptions) checkWorkerGrants(ctx context.Context, verification *Ver
 }
 
 // recordGrantDiff appends one finding per expected and extra member of a
-// grant surface.
-func (o *VerifyOptions) recordGrantDiff(verification *Verification, want, actual map[string]bool, role, on, extraDetail string) {
+// grant surface. A member held only via a conditional binding does not
+// satisfy its planned grant: conditions can evaluate to false or expire, so
+// only unconditional bindings match.
+func (o *VerifyOptions) recordGrantDiff(verification *Verification, want, actual, unconditional map[string]bool, role, on, extraDetail string) {
 	for _, member := range sortedSet(want) {
 		finding := GrantVerification{Member: member, Role: role, On: on}
-		if actual[member] {
+		switch {
+		case unconditional[member]:
 			finding.Status = StatusMatches
-		} else {
+		case actual[member]:
+			finding.Status = StatusMissing
+			finding.Detail = conditionalBindingDetail
+		default:
 			finding.Status = StatusMissing
 		}
 		verification.Grants = append(verification.Grants, finding)
@@ -710,18 +728,42 @@ func sortedRoles(bindings map[string]string) []string {
 }
 
 // iamPolicyMembers returns the members holding a role in a service-account
-// IAM policy.
-func iamPolicyMembers(policy *iamv1.Policy, role string) map[string]bool {
+// IAM policy: every member, and the subset held by unconditional bindings.
+// A conditional binding does not satisfy a planned unconditional grant, so
+// match decisions must use the unconditional set.
+func iamPolicyMembers(policy *iamv1.Policy, role string) (map[string]bool, map[string]bool) {
 	members := map[string]bool{}
+	unconditional := map[string]bool{}
 	for _, binding := range policy.Bindings {
 		if binding.Role != role {
 			continue
 		}
 		for _, member := range binding.Members {
 			members[member] = true
+			if !iamBindingConditional(binding) {
+				unconditional[member] = true
+			}
 		}
 	}
-	return members
+	return members, unconditional
+}
+
+// conditionalBindingDetail explains a finding where the only binding
+// holding the member is conditional: a conditional binding does not
+// satisfy a planned unconditional grant, because its CEL expression can
+// evaluate to false or its time window can expire.
+const conditionalBindingDetail = "held only via a conditional binding, which does not satisfy the planned unconditional grant"
+
+// iamBindingConditional reports whether an IAM binding grants its role
+// only under a CEL condition.
+func iamBindingConditional(binding *iamv1.Binding) bool {
+	return binding.Condition != nil && binding.Condition.Expression != ""
+}
+
+// crmBindingConditional reports whether a Cloud Resource Manager binding
+// grants its role only under a CEL condition.
+func crmBindingConditional(binding *cloudresourcemanager.Binding) bool {
+	return binding.Condition != nil && binding.Condition.Expression != ""
 }
 
 // checkWiring diffs the cluster's workload-identity wiring against the
