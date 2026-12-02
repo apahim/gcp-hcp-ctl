@@ -49,12 +49,12 @@ deleted — sibling installations in the same project keep their grants.
 
 Exit codes: 0 destroyed (or nothing to destroy), 1 aborted at the
 confirmation, 2 error.`,
-		Args:         cobra.ExactArgs(1),
+		Args:         exactArgs(1),
 		SilenceUsage: true,
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			opts.InfraID = args[0]
 			opts.ProjectID, _ = cmd.Flags().GetString("project")
-			return opts.ValidateInputs()
+			return usageError(opts.ValidateInputs())
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return opts.runDestroy(cmd)

@@ -868,13 +868,13 @@ Without a cluster there is nothing to verify: 'iam create' converges missing
 resources.
 
 Exit codes: 0 in sync, 1 drift found, 2 error.`,
-		Args:         cobra.ExactArgs(1),
+		Args:         exactArgs(1),
 		SilenceUsage: true,
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			opts.ClusterName = args[0]
 			opts.ProjectID, _ = cmd.Flags().GetString("project")
 			if opts.ProjectID == "" {
-				return fmt.Errorf("--project is required (or set GCPHCPCTL_PROJECT)")
+				return usageError(fmt.Errorf("--project is required (or set GCPHCPCTL_PROJECT)"))
 			}
 			return nil
 		},

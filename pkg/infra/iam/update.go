@@ -472,17 +472,17 @@ manually first; run 'gcphcpctl iam verify <cluster>' for the full report.
 
 Exit codes: 0 applied or already applied, 1 drift refused the update,
 2 error.`,
-		Args:         cobra.ExactArgs(1),
+		Args:         exactArgs(1),
 		SilenceUsage: true,
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			opts.ClusterName = args[0]
 			opts.Version, _ = cmd.Flags().GetString("version")
 			if opts.Version == "" {
-				return fmt.Errorf("--version is required: iam update is catalog-driven; pass the release version whose IAM contract to apply")
+				return usageError(fmt.Errorf("--version is required: iam update is catalog-driven; pass the release version whose IAM contract to apply"))
 			}
 			opts.ProjectID, _ = cmd.Flags().GetString("project")
 			if opts.ProjectID == "" {
-				return fmt.Errorf("--project is required (or set GCPHCPCTL_PROJECT)")
+				return usageError(fmt.Errorf("--project is required (or set GCPHCPCTL_PROJECT)"))
 			}
 			return nil
 		},

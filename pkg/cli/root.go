@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 
+	"github.com/openshift-online/gcp-hcp-ctl/internal/exit"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/cli/auth"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/cluster"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/config"
@@ -91,6 +92,13 @@ Configuration priority: CLI flags > environment variables > config file (~/.gcph
 		newVersionCmd(),
 		newCompletionCmd(root),
 	)
+
+	// Flag parse errors (unknown flags, invalid values) are usage errors:
+	// the command never ran, so they exit 2 — never colliding with commands
+	// whose documented exit 1 means a result (drift found, aborted).
+	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
+		return &exit.Error{Code: 2, Err: err}
+	})
 	return root
 }
 

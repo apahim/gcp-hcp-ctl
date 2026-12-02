@@ -95,7 +95,7 @@ before that point — authentication, discovery, catalog resolution — exit
 without a receipt: the run has not yet decided anything about the project.
 Pass the receipt to 'gcphcpctl cluster create --iam-config-file'. Only a
 complete receipt may be wired into a cluster.`,
-		Args:         cobra.MaximumNArgs(1),
+		Args:         maximumNArgs(1),
 		SilenceUsage: true,
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 1 {
@@ -107,7 +107,7 @@ complete receipt may be wired into a cluster.`,
 			// Reject unsupported flag combinations before any discovery or
 			// network work.
 			if err := opts.validateCatalogFlow(); err != nil {
-				return err
+				return usageError(err)
 			}
 
 			// The generated-ID flow derives the infra ID inside the run,
@@ -122,10 +122,10 @@ complete receipt may be wired into a cluster.`,
 			// IAM never needs the platform API endpoint, so do not trigger
 			// discovery (or fail on a discovery outage) for it.
 			if err := opts.resolveOIDCIssuerURL(cmd.Context(), effective, resolver); err != nil {
-				return err
+				return usageError(err)
 			}
 
-			return opts.ValidateInputs()
+			return usageError(opts.ValidateInputs())
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			logger := logr.FromSlogHandler(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -138,9 +138,9 @@ complete receipt may be wired into a cluster.`,
 	cmd.Flags().StringVar(&opts.OIDCIssuerURL, "oidc-issuer-url", "", "OIDC issuer URL for WIF provider (defaults to the discovered OIDC endpoint + /{infra-id})")
 	cmd.Flags().StringVar(&opts.Version, "version", "", "Exact release version whose catalog IAM contract to create (required)")
 	cmd.Flags().StringVar(&opts.ChannelGroup, "channel-group", "stable", "Channel group the release must belong to")
-	if err := cmd.MarkFlagRequired("version"); err != nil {
-		panic(err)
-	}
+	// --version is deliberately not MarkFlagRequired: cobra's required-flag
+	// error would exit 1, while validateCatalogFlow reports it as a usage
+	// error (exit 2) with the catalog-driven guidance.
 
 	return cmd
 }
