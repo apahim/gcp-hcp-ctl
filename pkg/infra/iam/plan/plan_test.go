@@ -226,13 +226,16 @@ func TestFingerprintSensitivity(t *testing.T) {
 func TestBuildValidation(t *testing.T) {
 	spec := loadBaseline(t).Spec
 	for name, mutate := range map[string]func(*Input){
-		"empty project ID":        func(i *Input) { i.ProjectID = "" },
-		"path-traversal project":  func(i *Input) { i.ProjectID = "../other" },
-		"numeric project ID":      func(i *Input) { i.ProjectID = "123456789" },
-		"non-numeric project":     func(i *Input) { i.ProjectNumber = "my-project" },
-		"empty infra ID":          func(i *Input) { i.InfraID = "" },
-		"upper-case infra ID":     func(i *Input) { i.InfraID = "ABC" },
-		"underscore infra ID":     func(i *Input) { i.InfraID = "abc_def" },
+		"empty project ID":       func(i *Input) { i.ProjectID = "" },
+		"path-traversal project": func(i *Input) { i.ProjectID = "../other" },
+		"numeric project ID":     func(i *Input) { i.ProjectID = "123456789" },
+		"non-numeric project":    func(i *Input) { i.ProjectNumber = "my-project" },
+		"empty infra ID":         func(i *Input) { i.InfraID = "" },
+		"upper-case infra ID":    func(i *Input) { i.InfraID = "ABC" },
+		"underscore infra ID":    func(i *Input) { i.InfraID = "abc_def" },
+		"trailing-hyphen infra ID": func(i *Input) {
+			i.InfraID = "prod-"
+		},
 		"over-long infra ID":      func(i *Input) { i.InfraID = "abcdefghijklm" },
 		"foreign worker SA":       func(i *Input) { i.WorkerServiceAccount = "other@developer.gserviceaccount.com" },
 		"project-number mismatch": func(i *Input) { i.WorkerServiceAccount = "987654321-compute@developer.gserviceaccount.com" },

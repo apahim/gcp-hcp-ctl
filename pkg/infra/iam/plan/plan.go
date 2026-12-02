@@ -170,8 +170,12 @@ var impersonationPermissions = map[string]bool{
 }
 
 var (
-	// infraIDPattern bounds the installation identifier charset.
-	infraIDPattern = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+	// infraIDPattern bounds the installation identifier to the platform
+	// API's IAM validation: lowercase letter, up to ten letters, digits or
+	// hyphens, ending with a letter or digit — no trailing hyphen, at most
+	// twelve characters. The CLI refuses up front what the platform API
+	// would reject at cluster create, after IAM had already been built.
+	infraIDPattern = regexp.MustCompile(`^[a-z]([-a-z0-9]{0,10}[a-z0-9])?$`)
 	// projectNumberPattern bounds the project number.
 	projectNumberPattern = regexp.MustCompile(`^[0-9]+$`)
 	// customRoleIDPattern bounds rendered custom-role identifiers.

@@ -22,14 +22,16 @@ import (
 
 const maxInfraIDLength = 12
 
-var validInfraIDPattern = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+// validInfraIDPattern matches the platform API's IAM validation of the
+// installation identifier: no trailing hyphen, at most twelve characters.
+var validInfraIDPattern = regexp.MustCompile(`^[a-z]([-a-z0-9]{0,10}[a-z0-9])?$`)
 
 func validateInfraID(id string) error {
 	if len(id) > maxInfraIDLength {
 		return fmt.Errorf("infra ID %q exceeds maximum length of %d characters", id, maxInfraIDLength)
 	}
 	if !validInfraIDPattern.MatchString(id) {
-		return fmt.Errorf("infra ID %q is invalid: must start with a lowercase letter and contain only lowercase letters, digits, or hyphens", id)
+		return fmt.Errorf("infra ID %q is invalid: must start with a lowercase letter, contain only lowercase letters, digits, or hyphens, end with a letter or digit, and be at most %d characters (the platform API enforces the same shape)", id, maxInfraIDLength)
 	}
 	return nil
 }

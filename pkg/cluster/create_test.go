@@ -150,6 +150,15 @@ func TestValidateInfraID(t *testing.T) {
 		}
 	})
 
+	t.Run("When infra ID ends with a hyphen it should return error", func(t *testing.T) {
+		// The platform API's IAM validation rejects a trailing hyphen; the
+		// CLI must refuse it before any IAM resource is created.
+		err := validateInfraID("prod-")
+		if err == nil {
+			t.Error("expected error for infra ID ending with a hyphen")
+		}
+	})
+
 	t.Run("When infra ID contains uppercase letters it should return error", func(t *testing.T) {
 		err := validateInfraID("MyInfra")
 		if err == nil {
