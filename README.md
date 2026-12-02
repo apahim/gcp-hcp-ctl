@@ -290,6 +290,12 @@ Create and destroy Workload Identity Federation (WIF) infrastructure for
 HyperShift clusters, including WIF pools, OIDC providers, and Google Service
 Accounts with IAM role bindings.
 
+The full customer-facing lifecycle — `iam create` → `cluster create
+--iam-config-file` → `iam verify` → `iam update` → cluster delete → `iam
+destroy`, with the receipt handover, drift classes and remediation, exit
+codes and the teardown ordering rationale — is documented in
+[docs/iam-lifecycle.md](docs/iam-lifecycle.md).
+
 `iam create` and `network create` verify up front that the Google Cloud services
 they depend on are enabled in the target project, and fail fast with the
 `gcloud services enable` command to run otherwise. Every checked service is one whose disablement demonstrably breaks
