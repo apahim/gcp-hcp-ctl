@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -20,8 +19,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
-
-var infraIDPattern = regexp.MustCompile(`^[a-z][a-z0-9-]*-[0-9a-f]{4}$`)
 
 type fakeVersionClient struct {
 	version *gcpv1.Version
@@ -118,88 +115,6 @@ func TestValidateVersionLiveErrors(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestGenerateCompliantInfraID(t *testing.T) {
-	t.Run("When given a simple cluster name it should produce a valid infra ID", func(t *testing.T) {
-		id, err := generateCompliantInfraID("mycluster")
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if len(id) > maxInfraIDLength {
-			t.Errorf("infra ID %q exceeds max length %d", id, maxInfraIDLength)
-		}
-		if !infraIDPattern.MatchString(id) {
-			t.Errorf("infra ID %q does not match expected pattern", id)
-		}
-	})
-
-	t.Run("When given a long cluster name it should truncate and stay within max length", func(t *testing.T) {
-		id, err := generateCompliantInfraID("this-is-a-very-long-cluster-name-that-exceeds-limits")
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if len(id) > maxInfraIDLength {
-			t.Errorf("infra ID %q exceeds max length %d", id, maxInfraIDLength)
-		}
-		if !infraIDPattern.MatchString(id) {
-			t.Errorf("infra ID %q does not match expected pattern", id)
-		}
-	})
-
-	t.Run("When given uppercase letters it should lowercase them", func(t *testing.T) {
-		id, err := generateCompliantInfraID("MyCluster")
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if !infraIDPattern.MatchString(id) {
-			t.Errorf("infra ID %q does not match expected pattern (should be lowercase)", id)
-		}
-	})
-
-	t.Run("When given special characters it should strip them", func(t *testing.T) {
-		id, err := generateCompliantInfraID("my_cluster!@#$%")
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if !infraIDPattern.MatchString(id) {
-			t.Errorf("infra ID %q does not match expected pattern", id)
-		}
-	})
-
-	t.Run("When name starts with digits it should strip leading digits", func(t *testing.T) {
-		id, err := generateCompliantInfraID("123abc")
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if !infraIDPattern.MatchString(id) {
-			t.Errorf("infra ID %q should start with a letter", id)
-		}
-	})
-
-	t.Run("When name sanitizes to empty it should fall back to 'hc' prefix", func(t *testing.T) {
-		id, err := generateCompliantInfraID("!!!")
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if len(id) < 3 || id[:2] != "hc" {
-			t.Errorf("expected infra ID to start with 'hc', got %q", id)
-		}
-	})
-
-	t.Run("When called twice it should produce different IDs", func(t *testing.T) {
-		id1, err := generateCompliantInfraID("cluster")
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		id2, err := generateCompliantInfraID("cluster")
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if id1 == id2 {
-			t.Errorf("expected unique IDs, both got %q", id1)
-		}
-	})
 }
 
 func TestValidateInfraID(t *testing.T) {

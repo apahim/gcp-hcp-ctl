@@ -2,11 +2,14 @@ package iam
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
+	"regexp"
 	"strings"
 	"syscall"
 
@@ -19,6 +22,7 @@ import (
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/internal/access"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/output"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/platformapi"
+	"github.com/openshift-online/gcp-hcp-ctl/pkg/wifconfigtemplate"
 	"github.com/spf13/cobra"
 )
 
@@ -31,6 +35,7 @@ type oidcResolver interface {
 type CreateOptions struct {
 	ProjectID     string
 	InfraID       string
+	ClusterName   string
 	OutputFile    string
 	OIDCIssuerURL string
 	Version       string
@@ -77,19 +82,35 @@ anything is created. The run converges: existing resources with the planned
 content are adopted, absent ones are created, and re-running after a partial
 failure completes the remainder.
 
+The infra ID names the installation and everything derived from it (roles,
+service accounts, WIF pool and provider, the OIDC issuer path). Pass it
+explicitly, or pass --cluster-name to have a compliant ID generated from the
+cluster name — the generated ID is printed and recorded in the receipt, and
+must be re-used verbatim to re-run a partial create or to destroy later.
+
 A receipt is written on every exit path (default: stdout; --output-file to
 keep it). Pass it to 'gcphcpctl cluster create --iam-config-file'. Only a
 complete receipt may be wired into a cluster.`,
-		Args:         cobra.ExactArgs(1),
+		Args:         cobra.MaximumNArgs(1),
 		SilenceUsage: true,
 		PreRunE: func(cmd *cobra.Command, args []string) error {
-			opts.InfraID = args[0]
+			if len(args) == 1 {
+				opts.InfraID = args[0]
+			}
+			opts.ClusterName, _ = cmd.Flags().GetString("cluster-name")
 			opts.ProjectID, _ = cmd.Flags().GetString("project")
 
 			// Reject unsupported flag combinations before any discovery or
 			// network work.
 			if err := opts.validateCatalogFlow(); err != nil {
 				return err
+			}
+
+			// The generated-ID flow derives the infra ID inside the run,
+			// against the resolved contract's length bound — its issuer URL
+			// and input validation are deferred until the ID exists.
+			if opts.InfraID == "" {
+				return nil
 			}
 
 			// Derive the issuer URL only when the caller hasn't supplied a
@@ -108,6 +129,7 @@ complete receipt may be wired into a cluster.`,
 		},
 	}
 
+	cmd.Flags().StringVar(&opts.ClusterName, "cluster-name", "", "Derive the infra ID from this cluster name (alternative to passing an infra ID)")
 	cmd.Flags().StringVar(&opts.OutputFile, "output-file", "", "Path to write the JSON receipt to (default: stdout)")
 	cmd.Flags().StringVar(&opts.OIDCIssuerURL, "oidc-issuer-url", "", "OIDC issuer URL for WIF provider (defaults to the discovered OIDC endpoint + /{infra-id})")
 	cmd.Flags().StringVar(&opts.Version, "version", "", "Exact release version whose catalog IAM contract to create (required)")
@@ -152,6 +174,12 @@ func (o *CreateOptions) validateCatalogFlow() error {
 	}
 	if o.ChannelGroup == "" {
 		return fmt.Errorf("--channel-group is required")
+	}
+	if o.InfraID != "" && o.ClusterName != "" {
+		return fmt.Errorf("pass either an infra ID or --cluster-name, not both")
+	}
+	if o.InfraID == "" && o.ClusterName == "" {
+		return fmt.Errorf("an infra ID is required: pass one explicitly or pass --cluster-name to derive it from the cluster name")
 	}
 	return nil
 }
@@ -200,6 +228,30 @@ func (o *CreateOptions) runCreate(cmd *cobra.Command, effective *config.Config, 
 		}
 		platform = client
 	}
+
+	// The generated-ID flow: derive the infra ID from the cluster name,
+	// against the resolved contract's length bound — the bound is the
+	// contract's, not a CLI constant, so a tighter future contract is
+	// respected. The ID is printed and recorded in the receipt; re-running
+	// a partial create or destroying later requires re-using it verbatim.
+	if o.InfraID == "" {
+		resolved, err := wifconfigtemplate.Resolve(ctx, platform.Versions(), platform.WIFConfigTemplates(), o.Version, o.ChannelGroup)
+		if err != nil {
+			return err
+		}
+		o.InfraID, err = generateInfraID(o.ClusterName, int(resolved.Template.Spec.IAM.Naming.MaximumInfraIDLength))
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(cmd.ErrOrStderr(), "Generated infra ID: %s (re-use this exact ID to re-run a partial create and to destroy; it is recorded in the receipt)\n", o.InfraID)
+		if err := o.resolveOIDCIssuerURL(ctx, effective, resolver); err != nil {
+			return err
+		}
+		if err := o.ValidateInputs(); err != nil {
+			return err
+		}
+	}
+
 	cloud, err := gcpiam.NewClient(ctx, o.ProjectID)
 	if err != nil {
 		return err
@@ -300,3 +352,50 @@ func (o *CreateOptions) writeReceipt(cmd *cobra.Command, receipt *Receipt) error
 	_, err = cmd.OutOrStdout().Write(data)
 	return err
 }
+
+// generateInfraID derives a contract-compliant infra ID from a cluster name:
+// the sanitized, truncated name as a recognizable prefix plus a random hex
+// suffix for uniqueness. The suffix makes the derivation a suggestion, not a
+// stable mapping — the same cluster name yields a different ID on each call,
+// so the caller must print and durably record the result (the receipt
+// carries it).
+//
+// maxLength is the resolved contract's naming bound, so a tighter future
+// contract is respected rather than producing an ID the planner would
+// reject.
+func generateInfraID(clusterName string, maxLength int) (string, error) {
+	// The shortest possible generated ID is the "hc" fallback plus the
+	// separator and suffix; a contract bound tighter than that cannot be
+	// satisfied by generation and is the catalog's problem to fix.
+	if maxLength < 7 {
+		return "", fmt.Errorf("contract infra ID bound %d is too small to generate a compliant ID", maxLength)
+	}
+	sanitized := strings.ToLower(clusterName)
+	sanitized = infraIDSanitizePattern.ReplaceAllString(sanitized, "")
+	sanitized = strings.TrimLeft(sanitized, "-0123456789")
+	sanitized = strings.Trim(sanitized, "-")
+
+	b := make([]byte, 2)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("generating random suffix: %w", err)
+	}
+	suffix := hex.EncodeToString(b)
+
+	prefix := sanitized
+	// Reserve room for the separator and suffix; never a negative cap.
+	maxPrefix := maxLength - len(suffix) - 1
+	if maxPrefix < 1 {
+		maxPrefix = 1
+	}
+	if len(prefix) > maxPrefix {
+		prefix = strings.TrimRight(prefix[:maxPrefix], "-")
+	}
+	if prefix == "" {
+		prefix = "hc"
+	}
+
+	return prefix + "-" + suffix, nil
+}
+
+// infraIDSanitizePattern strips everything outside the infra ID alphabet.
+var infraIDSanitizePattern = regexp.MustCompile(`[^a-z0-9-]`)

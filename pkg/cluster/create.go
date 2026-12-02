@@ -2,8 +2,6 @@ package cluster
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,10 +22,7 @@ import (
 
 const maxInfraIDLength = 12
 
-var (
-	sanitizePattern     = regexp.MustCompile(`[^a-z0-9-]`)
-	validInfraIDPattern = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
-)
+var validInfraIDPattern = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 
 func validateInfraID(id string) error {
 	if len(id) > maxInfraIDLength {
@@ -37,30 +32,6 @@ func validateInfraID(id string) error {
 		return fmt.Errorf("infra ID %q is invalid: must start with a lowercase letter and contain only lowercase letters, digits, or hyphens", id)
 	}
 	return nil
-}
-
-func generateCompliantInfraID(clusterName string) (string, error) {
-	sanitized := strings.ToLower(clusterName)
-	sanitized = sanitizePattern.ReplaceAllString(sanitized, "")
-	sanitized = strings.TrimLeft(sanitized, "-0123456789")
-	sanitized = strings.Trim(sanitized, "-")
-
-	b := make([]byte, 2)
-	if _, err := rand.Read(b); err != nil {
-		return "", fmt.Errorf("generating random suffix: %w", err)
-	}
-	suffix := hex.EncodeToString(b)
-
-	maxPrefix := maxInfraIDLength - len(suffix) - 1
-	if len(sanitized) > maxPrefix {
-		sanitized = strings.TrimRight(sanitized[:maxPrefix], "-")
-	}
-
-	if sanitized == "" {
-		sanitized = "hc"
-	}
-
-	return sanitized + "-" + suffix, nil
 }
 
 type createOptions struct {
@@ -155,11 +126,10 @@ func (o *createOptions) run(cmd *cobra.Command, clusterName string) error {
 		return err
 	}
 
-	infraID, err := generateCompliantInfraID(clusterName)
-	if err != nil {
-		return fmt.Errorf("generating infra ID: %w", err)
-	}
-	fmt.Fprintf(cmd.ErrOrStderr(), "Generated infra ID: %s\n", infraID)
+	// The infra ID comes from the IAM receipt: 'iam create' ran first and
+	// fixed it (it names everything the installation owns, including the
+	// OIDC issuer path), so it is read and validated when the receipt is
+	// parsed below.
 
 	project, _ := cmd.Flags().GetString("project")
 	region, _ := cmd.Flags().GetString("region")
@@ -169,7 +139,6 @@ func (o *createOptions) run(cmd *cobra.Command, clusterName string) error {
 
 	bpo := buildPayloadOptions{
 		clusterName:    clusterName,
-		infraID:        infraID,
 		projectID:      project,
 		region:         region,
 		endpointAccess: o.endpointAccess,
@@ -261,12 +230,13 @@ func buildPayloadFromConfigs(iamConfigFile, networkConfigFile string, opts build
 		return nil, err
 	}
 
-	if iamConfig.InfraID != "" {
-		if err := validateInfraID(iamConfig.InfraID); err != nil {
-			return nil, fmt.Errorf("IAM config: %w", err)
-		}
-		opts.infraID = iamConfig.InfraID
+	if iamConfig.InfraID == "" {
+		return nil, fmt.Errorf("IAM config %s has no infra ID; regenerate it with 'gcphcpctl iam create --version <version>'", iamConfigFile)
 	}
+	if err := validateInfraID(iamConfig.InfraID); err != nil {
+		return nil, fmt.Errorf("IAM config: %w", err)
+	}
+	opts.infraID = iamConfig.InfraID
 	if opts.projectID == "" {
 		opts.projectID = iamConfig.ProjectID
 	}

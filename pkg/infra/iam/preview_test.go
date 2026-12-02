@@ -611,9 +611,12 @@ func TestValidateCatalogFlow(t *testing.T) {
 		opts          *CreateOptions
 		expectedError string
 	}{
-		{name: "When version is set it should pass", opts: &CreateOptions{Version: "5.0.2", ChannelGroup: "stable"}},
+		{name: "When version is set it should pass", opts: &CreateOptions{Version: "5.0.2", ChannelGroup: "stable", InfraID: "abc"}},
 		{name: "When version is missing it should error", opts: &CreateOptions{}, expectedError: "--version is required"},
 		{name: "When channel group is empty it should error", opts: &CreateOptions{Version: "5.0.2"}, expectedError: "--channel-group is required"},
+		{name: "When no infra ID source is given it should error", opts: &CreateOptions{Version: "5.0.2", ChannelGroup: "stable"}, expectedError: "an infra ID is required"},
+		{name: "When both infra ID sources are given it should error", opts: &CreateOptions{Version: "5.0.2", ChannelGroup: "stable", InfraID: "abc", ClusterName: "my-cluster"}, expectedError: "not both"},
+		{name: "When only cluster name is given it should pass", opts: &CreateOptions{Version: "5.0.2", ChannelGroup: "stable", ClusterName: "my-cluster"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := tc.opts.validateCatalogFlow()

@@ -336,6 +336,11 @@ gcphcpctl iam create <infra-id> --version 5.1.0-ec.3 \
 gcphcpctl iam create <infra-id> --version 5.1.0-ec.3 \
   --oidc-issuer-url https://oidc.example.com --output-file receipt.json
 
+# Or derive a compliant infra ID from the cluster name (printed and recorded
+# in the receipt; re-use it verbatim to re-run or destroy)
+gcphcpctl iam create --cluster-name my-cluster --version 5.1.0-ec.3 \
+  --oidc-issuer-url https://oidc.example.com --output-file receipt.json
+
 # Verify a cluster's installation IAM against its pinned catalog contract
 gcphcpctl iam verify <cluster-name>
 

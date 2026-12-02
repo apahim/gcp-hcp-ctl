@@ -52,8 +52,14 @@ iam create ──▶ cluster create ──▶ iam verify ──▶ iam update �
 ### 1. `iam create` — install the contract
 
 ```bash
+# Pass an infra ID explicitly
 gcphcpctl iam create <infra-id> --version <version> \
   --oidc-issuer-url https://oidc.example.com/<infra-id> \
+  --output-file receipt.json
+
+# Or derive a compliant infra ID from the cluster name
+gcphcpctl iam create --cluster-name <cluster-name> --version <version> \
+  --oidc-issuer-url https://oidc.example.com \
   --output-file receipt.json
 ```
 
@@ -68,6 +74,27 @@ adopted, absent ones are created, and re-running after a partial failure
 completes the remainder. The receipt is written on every exit path — stdout
 by default, `--output-file` to keep it — with a `status` of `complete`,
 `partial` or `blocked`. **Keep the receipt**: `cluster create` consumes it.
+
+#### Choosing an infra ID
+
+The infra ID names the installation and everything derived from it: the
+custom roles, component service accounts, workload identity pool and
+provider, the worker firewall rule, and the OIDC issuer path (the issuer is
+`<oidc-endpoint>/<infra-id>`, so GCP reads your installation's OIDC discovery
+document from a URL containing it). It is effectively **immutable** once IAM
+exists — changing it means recreating everything.
+
+With `--cluster-name`, the CLI generates a compliant ID for you (sanitized
+name prefix plus a random suffix, respecting the contract's length bound) and
+prints it. The random suffix means re-running generates a *different* ID, so:
+
+- note the generated ID (it is printed and recorded in the receipt),
+- re-run a partial create with the **same** ID passed explicitly — a fresh
+  `--cluster-name` run would start a second installation namespace,
+- use the same ID for `network create` and, later, `iam destroy`.
+
+Whether generated or chosen, the ID must match `^[a-z][a-z0-9-]*$` and fit the
+contract's length bound; the CLI rejects anything else before writing.
 
 ### 2. `cluster create` — hand the receipt over
 
