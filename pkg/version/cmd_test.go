@@ -426,3 +426,63 @@ func TestVersionEndpointResolution(t *testing.T) {
 		}
 	})
 }
+
+// TestVersionGetCommandContract checks the text output surfaces the release's
+// catalog IAM contract — the mapping 'iam create --version' resolves through —
+// and says so explicitly when a release has none.
+func TestVersionGetCommandContract(t *testing.T) {
+	t.Run("When the version pins a contract it should print name, UID and digest", func(t *testing.T) {
+		client := versionTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/apis/gcp.managed.openshift.io/v1/versions/5.0.14" {
+				t.Errorf("path = %q", r.URL.Path)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			writeVersionFixture(t, w, []byte(`{
+  "apiVersion":"gcp.managed.openshift.io/v1",
+  "kind":"Version",
+  "metadata":{"name":"5.0.14"},
+  "spec":{
+    "channelGroups":["stable"],
+    "wifConfigTemplateReference":{
+      "name":"5.0.0",
+      "uid":"template-uid",
+      "digest":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    }
+  }
+}`))
+		})
+
+		err, stdout, stderr := executeVersionTestCommand(t, client, "get", "5.0.14")
+		if err != nil {
+			t.Fatalf("executing command: %v", err)
+		}
+		if stderr != "" {
+			t.Errorf("unexpected stderr: %q", stderr)
+		}
+		want := "IAM Contract:   5.0.0 (UID template-uid, digest sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef)"
+		if !strings.Contains(stdout, want) {
+			t.Errorf("output missing %q:\n%s", want, stdout)
+		}
+	})
+
+	t.Run("When the version has no contract it should print the none hint", func(t *testing.T) {
+		client := versionTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			writeVersionFixture(t, w, []byte(`{
+  "apiVersion":"gcp.managed.openshift.io/v1",
+  "kind":"Version",
+  "metadata":{"name":"4.16.0"},
+  "spec":{"channelGroups":["stable"]}
+}`))
+		})
+
+		err, stdout, _ := executeVersionTestCommand(t, client, "get", "4.16.0")
+		if err != nil {
+			t.Fatalf("executing command: %v", err)
+		}
+		want := "IAM Contract:   none (this release has no catalog IAM contract; 'iam create' requires one)"
+		if !strings.Contains(stdout, want) {
+			t.Errorf("output missing %q:\n%s", want, stdout)
+		}
+	})
+}

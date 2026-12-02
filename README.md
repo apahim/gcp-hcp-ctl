@@ -294,7 +294,9 @@ The full customer-facing lifecycle — `iam create` → `cluster create
 --iam-config-file` → `iam verify` → `iam update` → cluster delete → `iam
 destroy`, with the receipt handover, drift classes and remediation, exit
 codes and the teardown ordering rationale — is documented in
-[docs/iam-lifecycle.md](docs/iam-lifecycle.md).
+[docs/iam-lifecycle.md](docs/iam-lifecycle.md). To discover what exists before
+creating anything: `versions get <version>` shows a release's IAM contract and
+`wifconfigtemplate list`/`get` browse the contract catalog.
 
 `iam create` and `network create` verify up front that the Google Cloud services
 they depend on are enabled in the target project, and fail fast with the
