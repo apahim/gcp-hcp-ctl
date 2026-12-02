@@ -428,6 +428,13 @@ func TestReceiptBlockedCarriesFindings(t *testing.T) {
 	if receipt.Status != ReceiptBlocked || len(receipt.Blocking) == 0 {
 		t.Errorf("receipt: status=%s blocking=%v", receipt.Status, receipt.Blocking)
 	}
+	// projectId/projectNumber are required on every status: both are read
+	// from the live project before findings exist, and cluster create's
+	// namespace resolution (among other consumers) depends on them — a
+	// blocked receipt must still carry the project identity.
+	if receipt.ProjectID == "" || receipt.ProjectNumber == "" {
+		t.Errorf("blocked receipt lost project identity: projectId=%q projectNumber=%q", receipt.ProjectID, receipt.ProjectNumber)
+	}
 }
 
 // TestConvergeRole checks the update-path role convergence is growth-only

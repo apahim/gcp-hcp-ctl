@@ -43,6 +43,14 @@ type CreateOptions struct {
 	ChannelGroup  string
 }
 
+// CreateOutput is the receipt's durable project-and-installation identity.
+// projectId and projectNumber are required and always present — on complete,
+// partial and blocked receipts alike — because both are read from the live
+// project before any finding is computed. They are consumed by more than the
+// wiring they name: workloadIdentity.projectNumber and the WIF audience use
+// the number, and cluster create resolves its platform API namespace from
+// these fields, making the receipt the natural seed for a local
+// project-ID-to-number mapping.
 type CreateOutput struct {
 	ProjectID            string                 `json:"projectId"`
 	ProjectNumber        string                 `json:"projectNumber"`
