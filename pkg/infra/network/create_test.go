@@ -1,13 +1,16 @@
 package network
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/go-logr/logr"
+	gcpservices "github.com/openshift-online/gcp-hcp-ctl/pkg/gcp/services"
 )
 
 func TestCreateOptionsValidateInputs(t *testing.T) {
@@ -249,4 +252,45 @@ func TestNewCreateCommand(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestCreateReadinessAndDryRun(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		dryRun, fail bool
+	}{
+		{name: "dry run does not create resources or overwrite output", dryRun: true},
+		{name: "failed preflight blocks creation", fail: true},
+		{name: "failed preflight blocks dry run", dryRun: true, fail: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "network.json")
+			if err := os.WriteFile(path, []byte("keep existing output"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			opts := &CreateOptions{ProjectID: "my-project", Region: "us-east1", InfraID: "test-infra", OutputFile: path, DryRun: tc.dryRun}
+			failure := errors.New("insufficient NETWORKS quota")
+			called := false
+			err := opts.run(t.Context(), logr.Discard(), func(_ context.Context, project string, plan gcpservices.Plan, _ logr.Logger) error {
+				called = true
+				if project != opts.ProjectID || plan.NetworkInfraID != opts.InfraID || plan.Region != opts.Region {
+					t.Fatalf("unexpected readiness plan: %s %+v", project, plan)
+				}
+				if tc.fail {
+					return failure
+				}
+				return nil
+			})
+			if !called || (tc.fail && !errors.Is(err, failure)) || (!tc.fail && err != nil) {
+				t.Fatalf("unexpected readiness result: called=%v err=%v", called, err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil || string(data) != "keep existing output" {
+				t.Fatalf("output changed during preflight: %q %v", data, err)
+			}
+		})
+	}
+	if NewCreateCommand().Flags().Lookup("dry-run") == nil {
+		t.Fatal("missing dry-run flag")
+	}
 }

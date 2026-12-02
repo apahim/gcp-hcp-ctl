@@ -24,6 +24,7 @@ type CreateOptions struct {
 	InfraID    string
 	VPCCidr    string
 	OutputFile string
+	DryRun     bool
 }
 
 type CreateOutput struct {
@@ -81,6 +82,7 @@ All operations are idempotent and safe to run multiple times.`,
 	}
 
 	cmd.Flags().StringVar(&opts.VPCCidr, "vpc-cidr", opts.VPCCidr, "CIDR block for the subnet")
+	cmd.Flags().BoolVar(&opts.DryRun, "dry-run", false, "Check project readiness without creating resources or writing output files")
 	cmd.Flags().StringVar(&opts.OutputFile, "output-file", "", "Path to output JSON file with resource details (default: stdout)")
 
 	return cmd
@@ -112,8 +114,18 @@ func (o *CreateOptions) applyDefaults() {
 }
 
 func (o *CreateOptions) Run(ctx context.Context, logger logr.Logger) error {
-	if err := gcpservices.CheckEnabled(ctx, o.ProjectID, logger); err != nil {
+	return o.run(ctx, logger, gcpservices.CheckReadiness)
+}
+
+func (o *CreateOptions) run(ctx context.Context, logger logr.Logger, check gcpservices.Check) error {
+	plan := gcpservices.Plan{Region: o.Region, NetworkInfraID: o.InfraID}
+	if err := check(ctx, o.ProjectID, plan, logger); err != nil {
 		return err
+	}
+
+	if o.DryRun {
+		logger.Info("Dry run: network readiness checks finished; no resources created")
+		return nil
 	}
 
 	result, err := o.CreateNetwork(ctx, logger)
@@ -132,7 +144,7 @@ func (o *CreateOptions) Run(ctx context.Context, logger logr.Logger) error {
 // CreateNetwork provisions the VPC network, subnet, and firewall rule. It
 // does not itself verify that the required Google Cloud services are enabled
 // in the project; the network create command checks this before calling, and
-// programmatic callers must do the same (see gcpservices.CheckEnabled).
+// programmatic callers must do the same (see gcpservices.CheckReadiness).
 func (o *CreateOptions) CreateNetwork(ctx context.Context, logger logr.Logger) (*CreateOutput, error) {
 	logger.Info("Creating GCP network infrastructure",
 		"projectID", o.ProjectID, "region", o.Region, "infraID", o.InfraID)

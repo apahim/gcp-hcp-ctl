@@ -1,8 +1,18 @@
 package nodepool
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
+	"github.com/go-logr/logr"
+	gcpservices "github.com/openshift-online/gcp-hcp-ctl/pkg/gcp/services"
+	"github.com/openshift-online/gcp-hcp-ctl/pkg/platformapi"
 	gcpv1 "github.com/openshift-online/gecko/platform-api/api/public/v1"
 )
 
@@ -194,4 +204,63 @@ func TestFilterNodePoolsByCluster(t *testing.T) {
 			t.Errorf("expected 0 pools, got %d", len(got))
 		}
 	})
+}
+
+func TestCreateReadinessAndDryRun(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		dryRun, fail bool
+	}{
+		{name: "dry run prints request without posting", dryRun: true},
+		{name: "failed preflight blocks posting", fail: true},
+		{name: "failed preflight blocks dry run", fail: true, dryRun: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requests := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests++
+				t.Errorf("unexpected resource request: %s %s", r.Method, r.URL.Path)
+			}))
+			defer server.Close()
+			client, err := platformapi.NewClientForTest(server.URL, "my-project")
+			if err != nil {
+				t.Fatal(err)
+			}
+			failure := errors.New("insufficient SSD_TOTAL_GB quota")
+			called := false
+			check := func(_ context.Context, project string, plan gcpservices.Plan, _ logr.Logger) error {
+				called = true
+				if project != "my-project" || plan.Workers == nil || plan.Workers.Count != 3 || plan.Workers.MachineType != "n2-standard-8" || plan.Workers.DiskSizeGB != 200 || plan.Workers.DiskType != "pd-balanced" || plan.Workers.Zone != "us-east1-b" {
+					t.Fatalf("unexpected readiness plan: %s %+v", project, plan)
+				}
+				if tc.fail {
+					return failure
+				}
+				return nil
+			}
+			cmd := newCreateCmdWithReadiness(check)
+			cmd.SetContext(context.WithValue(t.Context(), clientKey, client))
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			cmd.SetErr(io.Discard)
+			args := []string{"workers", "--cluster", "my-cluster", "--zone", "us-east1-b", "--subnet", "workers", "--version", "5.0.0", "--replicas", "3", "--instance-type", "n2-standard-8", "--disk-size", "200"}
+			if tc.dryRun {
+				args = append(args, "--dry-run")
+			}
+			cmd.SetArgs(args)
+			err = cmd.Execute()
+			if !called || requests != 0 || (tc.fail && !errors.Is(err, failure)) || (!tc.fail && err != nil) {
+				t.Fatalf("unexpected readiness result: called=%v requests=%d err=%v", called, requests, err)
+			}
+			if tc.fail && out.Len() != 0 {
+				t.Fatalf("failed preflight printed success output: %s", out.String())
+			}
+			if !tc.fail {
+				var np gcpv1.NodePool
+				if err := json.Unmarshal(out.Bytes(), &np); err != nil || np.Name != "workers" || *np.Spec.NodeCount != 3 {
+					t.Fatalf("invalid dry-run request: %s %v", out.String(), err)
+				}
+			}
+		})
+	}
 }

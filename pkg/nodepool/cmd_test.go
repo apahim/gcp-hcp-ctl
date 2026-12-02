@@ -11,7 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/config"
+	gcpservices "github.com/openshift-online/gcp-hcp-ctl/pkg/gcp/services"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/platformapi"
 	gcpv1 "github.com/openshift-online/gecko/platform-api/api/public/v1"
 	"github.com/spf13/cobra"
@@ -580,7 +582,7 @@ func executeNodepoolServer(t *testing.T, handler http.HandlerFunc, args ...strin
 	root := &cobra.Command{Use: "gcphcpctl", SilenceUsage: true}
 	root.SetOut(&stdout)
 	root.SetErr(&stderr)
-	group := NewNodePoolCmd(&config.Config{})
+	group := newNodePoolCmd(&config.Config{}, func(context.Context, string, gcpservices.Plan, logr.Logger) error { return nil })
 	group.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
 		cmd.SetContext(context.WithValue(cmd.Context(), clientKey, client))
 		return nil

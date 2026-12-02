@@ -513,6 +513,79 @@ manually before destroying the VPC.
   references. Removing the rule while CPO is still reconciling can leave the
   HostedCluster degraded.
 
+### Readiness checks and dry runs
+
+Create commands extend the shared required-API check with read-only project and
+resource checks. Every create preflight verifies that the project is `ACTIVE`,
+billing is enabled, and the five required Google APIs listed above are enabled.
+It then checks the resources that command is responsible for:
+
+- `network create`: validate the selected GCP region; check project network,
+  router and firewall quotas and regional external IP quota for Cloud NAT.
+  Existing resources with the selected infra ID do not require another allocation.
+  Firewall headroom is for the worker rule created later by CPO.
+- `iam create`: count all pages of service accounts and read the project's actual
+  Service Account Count allocation from Service Usage, including an unlimited
+  quota when reported. Only accounts missing from this infra ID's six-account
+  plan (seven with `--enable-ingress`) need additional quota. Workload
+  identity pools and providers are inventoried, including recoverable deleted
+  objects; the output explicitly states that their allocation headroom is
+  **not verified**, because the IAM quota API does not report those limits.
+- `cluster create`: check Cloud DNS managed-zone usage against the project's DNS
+  quota, allowing for one new private zone. This also runs with the existing
+  `cluster create --dry-run`, which still requires real IAM/network config files.
+- `nodepool create`: resolve the selected zone and machine type, then check the
+  machine family's regional CPU quota, global CPU quota when assigned, and boot
+  disk quota using the requested replica count and disk size. `pd-balanced` and
+  `pd-ssd` use `SSD_TOTAL_GB`; `pd-standard` uses `DISKS_TOTAL_GB`.
+
+Use `--dry-run` to run the same checks without creating resources:
+
+```bash
+gcphcpctl network create preview-test --project PROJECT_ID --region us-east1 --dry-run
+gcphcpctl iam create preview-test --project PROJECT_ID --region us-east1 --dry-run
+gcphcpctl nodepool create workers --project PROJECT_ID --region us-east1 \
+  --cluster my-cluster --zone us-east1-b --subnet my-subnet \
+  --version 5.0.0 --replicas 2 --instance-type n2-standard-4 \
+  --disk-type pd-balanced --disk-size 100 --dry-run
+```
+
+The IAM command still resolves its issuer as usual; select the correct
+environment/region or supply `--oidc-issuer-url`. IAM and network dry runs do not
+write `--output-file`, even if a file already exists. Cluster and node-pool dry
+runs print the request that would be submitted; they do not submit it to the
+server for admission or verify that every referenced resource exists.
+
+These checks use Application Default Credentials, including for cluster and
+node-pool creation, in addition to the Platform API authentication described
+below. Local users need `gcloud auth application-default login`. The ADC identity
+needs permission to read project status and billing, service enablement, and the
+resources/quotas checked by the selected command. Relevant read permissions are:
+
+- Common: `resourcemanager.projects.get`, `serviceusage.services.get`.
+  The billing info lookup uses `resourcemanager.projects.get`.
+- Network: `compute.projects.get`, `compute.regions.get`, `compute.networks.get`,
+  `compute.routers.get`, `compute.firewalls.get`.
+- IAM: `iam.serviceAccounts.list`, `serviceusage.quotas.get`,
+  `iam.workloadIdentityPools.list`, `iam.workloadIdentityPoolProviders.list`.
+- Cluster: `dns.projects.get`, `dns.managedZones.list`.
+- Node pool: `compute.zones.get`, `compute.machineTypes.get`,
+  `compute.regions.get`, `compute.projects.get`.
+
+A failed required read returns an error stating that readiness could not be
+verified. Missing quota data is not treated as zero usage or assumed capacity.
+Insufficient required quota stops creation with the required and available
+amounts. These checks do not enable APIs, modify IAM, or reserve resources.
+
+Quota checks cover the planned resources only: they do not include application
+volumes, future scaling, upgrades, or arbitrary additional NAT addresses. CPU
+quota checks currently support CPU-only machine families whose allocation is
+reported in Compute Engine's regional quota response; GPU and dimensioned
+per-family quotas are reported as unverified instead of being guessed. Quota can
+change after preflight, and available quota does not guarantee zonal machine
+capacity, successful provisioning, effective organization-policy compliance,
+write permissions, or Private Preview activation.
+
 ### Operational Debugging (`ops`)
 
 Convenience wrappers that run Cloud Workflows to interact with GKE clusters
