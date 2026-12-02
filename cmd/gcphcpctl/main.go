@@ -1,13 +1,19 @@
 package main
 
 import (
+	"errors"
 	"os"
 
+	"github.com/openshift-online/gcp-hcp-ctl/internal/exit"
 	gcphcpcli "github.com/openshift-online/gcp-hcp-ctl/pkg/cli"
 )
 
 func main() {
 	if err := gcphcpcli.Execute(); err != nil {
+		var coded *exit.Error
+		if errors.As(err, &coded) {
+			os.Exit(coded.Code)
+		}
 		os.Exit(1)
 	}
 }

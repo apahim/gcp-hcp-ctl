@@ -328,10 +328,25 @@ gcphcpctl iam create <infra-id> --version 5.1.0-ec.3 \
 gcphcpctl iam create <infra-id> --version 5.1.0-ec.3 \
   --oidc-issuer-url https://oidc.example.com --output-file receipt.json
 
+# Verify a cluster's installation IAM against its pinned catalog contract
+gcphcpctl iam verify <cluster-name>
+
 # Destroy IAM infrastructure for a cluster
 gcphcpctl iam destroy <infra-id>
 gcphcpctl iam destroy <infra-id> --yes    # skip confirmation prompt
 ```
+
+`iam verify` is read-only and takes the cluster as the authority: the
+Cluster's `spec.platform.gcp.iam` pins the applied contracts, and every
+planner input (project, infra ID, worker service account, OIDC issuer) comes
+from the Cluster spec. The pinned contracts are re-fetched from the catalog
+and re-verified, the expectation is re-rendered as the union across all
+pinned applications (matching additive retention), and actual cloud state is
+diffed against it: custom-role permissions, component service accounts, the
+WIF pool and provider, project bindings, WIF bindings, worker actAs grants
+and the cluster's own workload-identity wiring. Exit codes: `0` in sync,
+`1` drift found, `2` error. Without a cluster there is nothing to verify —
+`iam create` converges missing resources.
 
 `--version` resolves the release's WIFConfigTemplate IAM contract from the
 catalog, renders the exact installation resources (custom roles, component

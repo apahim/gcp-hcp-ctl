@@ -30,6 +30,7 @@ with IAM role bindings.`,
 	}
 
 	iamCmd.AddCommand(NewCreateCommand(effective))
+	iamCmd.AddCommand(NewVerifyCommand(effective))
 	iamCmd.AddCommand(NewDestroyCommand())
 
 	return iamCmd
