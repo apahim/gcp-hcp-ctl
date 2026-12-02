@@ -118,9 +118,20 @@ func (o *UpdateOptions) Run(ctx context.Context, clusters clusterUpdater, servic
 		Application:   resolved.Reference,
 	}
 
-	// Drift gate: verify the installation as it is pinned today. The update
-	// fills gaps and adds; it never overwrites anything.
-	verification, err := (&VerifyOptions{ProjectID: o.ProjectID, ClusterName: o.ClusterName}).Run(ctx, clusters, templates, cloud)
+	// Drift gate: verify the installation as it is pinned today, plus the
+	// release being applied — the update's convergence target. The update
+	// fills gaps and adds; it never overwrites anything. Verifying against
+	// the target union matters for crash recovery: an interrupted update
+	// (cloud converged, pin append failed or crashed) leaves the cloud at
+	// the union state, and gating against the pins alone would classify the
+	// update's own permission growth as foreign divergence and refuse the
+	// re-run the append failure message promises. Growth tolerance keeps
+	// strictness where it matters: permissions beyond even the union stay
+	// diverged, and the standalone 'iam verify' report is unchanged.
+	verification, err := (&VerifyOptions{ProjectID: o.ProjectID, ClusterName: o.ClusterName}).run(ctx, clusters, templates, cloud, gateOptions{
+		additional:     []gcpv1.WIFConfigTemplateReference{resolved.Reference},
+		growthTolerant: true,
+	})
 	if err != nil {
 		return nil, err
 	}

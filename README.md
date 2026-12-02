@@ -368,9 +368,11 @@ are created, an earlier application's custom-role permissions are grown to
 the union, grants are added, nothing is ever removed. The cloud converges
 fully before the new application is appended to the Cluster's pin list, so
 the CR never describes a half-applied state; the append is guarded against
-concurrent changes to the pin list. Applying a contract the cluster already
-pins is a no-op. Exit codes: `0` applied or already applied, `1` drift
-refused the update, `2` error.
+concurrent changes to the pin list. The drift gate verifies against the pins
+plus the release being applied, so an update whose pin append failed
+mid-flight can simply be re-run: the already-converged state passes the gate.
+Applying a contract the cluster already pins is a no-op. Exit codes: `0`
+applied or already applied, `1` drift refused the update, `2` error.
 
 `--version` resolves the release's WIFConfigTemplate IAM contract from the
 catalog, renders the exact installation resources (custom roles, component

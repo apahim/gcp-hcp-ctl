@@ -575,3 +575,59 @@ func TestRenderUpdate(t *testing.T) {
 		t.Fatalf("missing already-applied line in:\n%s", out.String())
 	}
 }
+
+// TestUpdateRecoversInterruptedConvergence checks the documented crash-recovery
+// path: when a converged update failed to append the pin, re-running the
+// update must pass the drift gate. The gate verifies against the pins plus
+// the release being applied, so the permission growth the failed attempt
+// wrote is the expected state, not foreign divergence demanding manual
+// remediation.
+func TestUpdateRecoversInterruptedConvergence(t *testing.T) {
+	server, pinnedRef, secondRef := updateCatalog(t)
+	_, _, rendered := verifyFixture(t)
+	cluster := verifyCluster(rendered, pinnedRef)
+	cloud := updateInSyncCloud(t, rendered, "compute.unions.extra")
+	clusters := &fakeUpdateClusters{cluster: cluster, appendErr: fmt.Errorf("cluster my-cluster template applications changed while updating (live: [5.0.0, 5.0.3]); re-read the cluster and retry")}
+
+	// First run: the cloud converges but the pin append is refused by the
+	// race guard — the documented interrupted state.
+	_, err := runUpdate(t, server, clusters, cloud, "5.0.2")
+	if err == nil || !strings.Contains(err.Error(), "pin was not appended") {
+		t.Fatalf("error = %v, want append failure", err)
+	}
+
+	// The interruption left the cloud at the union state while the cluster
+	// still pins the old applications only.
+	firstRole := rendered.CustomRoles[0]
+	grown := false
+	for _, role := range cloud.roles {
+		if roleID(role.Name) == firstRole.ID {
+			for _, permission := range role.IncludedPermissions {
+				if permission == "compute.unions.extra" {
+					grown = true
+				}
+			}
+		}
+	}
+	if !grown {
+		t.Fatal("the first run did not grow the role to the union")
+	}
+	if len(cluster.Spec.Platform.GCP.IAM.TemplateApplications) != 1 {
+		t.Fatal("the pin was appended despite the append failure")
+	}
+
+	// Re-run as the failure message instructs, with nothing else changed:
+	// the gate must accept the interrupted state and the update must
+	// complete instead of refusing on the growth the CLI itself wrote.
+	clusters.appendErr = nil
+	result, err := runUpdate(t, server, clusters, cloud, "5.0.2")
+	if err != nil {
+		t.Fatalf("re-run failed: %v", err)
+	}
+	if !result.Applied || result.AlreadyPinned {
+		t.Fatalf("result = %+v", result)
+	}
+	if len(clusters.appended) != 1 || clusters.appended[0] != secondRef {
+		t.Fatalf("appended = %+v", clusters.appended)
+	}
+}

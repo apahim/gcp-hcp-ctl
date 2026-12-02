@@ -225,12 +225,55 @@ func (e *expectedState) add(rendered *plan.Plan) {
 // the expectation from the pinned contract applications, reads actual cloud
 // state and reports the drift. It never writes.
 func (o *VerifyOptions) Run(ctx context.Context, clusters clusterGetter, templates wifconfigtemplate.TemplateReader, cloud verifyClient) (*Verification, error) {
+	return o.run(ctx, clusters, templates, cloud, gateOptions{})
+}
+
+// gateOptions parameterizes the verification for the update drift gate. The
+// standalone report (Run) uses the zero value: pins-only expectations and
+// strict drift classification.
+type gateOptions struct {
+	// additional are contract applications verified alongside the pins —
+	// the update gate passes the release being applied, so an interrupted
+	// update (cloud converged to the union, pin never appended) verifies
+	// against the state that convergence produced instead of refusing it as
+	// foreign divergence. An additional application whose contract name is
+	// already pinned is skipped: two revisions of one name is refused by the
+	// caller, never silently unioned.
+	additional []gcpv1.WIFConfigTemplateReference
+	// growthTolerant classifies a custom role holding a strict subset of the
+	// expected permissions as missing-convergable instead of diverged: the
+	// update grows such roles to the target. Beyond-target permissions stay
+	// diverged, so strictness against genuinely foreign content is
+	// preserved.
+	growthTolerant bool
+}
+
+// run verifies the installation against the pinned applications (plus any
+// gate additional applications), with drift classification parameterized by
+// the gate options.
+func (o *VerifyOptions) run(ctx context.Context, clusters clusterGetter, templates wifconfigtemplate.TemplateReader, cloud verifyClient, gate gateOptions) (*Verification, error) {
 	cluster, worker, projectNumber, err := readInstallation(ctx, clusters, o.ProjectID, o.ClusterName)
 	if err != nil {
 		return nil, err
 	}
 
-	// Render the expectation from every pinned application. Each template is
+	// The verified application list: the pins, plus the gate's additional
+	// applications that are not already pinned by name.
+	applications := append([]gcpv1.WIFConfigTemplateReference{}, cluster.Spec.Platform.GCP.IAM.TemplateApplications...)
+	for _, application := range gate.additional {
+		pinned := false
+		for _, existing := range applications {
+			if existing.Name == application.Name {
+				pinned = true
+				break
+			}
+		}
+		if !pinned {
+			applications = append(applications, application)
+		}
+	}
+
+	// Render the expectation from every verified application. Each template is
 	// re-fetched and its exact name/UID/digest pin verified, so a catalog that
 	// no longer serves what the cluster asserts fails instead of verifying
 	// against different content.
@@ -240,7 +283,7 @@ func (o *VerifyOptions) Run(ctx context.Context, clusters clusterGetter, templat
 		InfraID:              cluster.Spec.InfraID,
 		WorkerServiceAccount: worker,
 		OIDCIssuerURL:        cluster.Spec.IssuerURL,
-	}, cluster.Spec.Platform.GCP.IAM.TemplateApplications, o.ClusterName)
+	}, applications, o.ClusterName)
 	if err != nil {
 		return nil, err
 	}
@@ -251,7 +294,7 @@ func (o *VerifyOptions) Run(ctx context.Context, clusters clusterGetter, templat
 		ProjectID:     o.ProjectID,
 		ProjectNumber: projectNumber,
 	}
-	for _, application := range cluster.Spec.Platform.GCP.IAM.TemplateApplications {
+	for _, application := range applications {
 		expected.add(renders[application.Name])
 		verification.Applications = append(verification.Applications, ApplicationVerification{
 			Name:     application.Name,
@@ -262,7 +305,7 @@ func (o *VerifyOptions) Run(ctx context.Context, clusters clusterGetter, templat
 	}
 
 	o.checkWorker(ctx, verification, cloud, worker, projectNumber)
-	o.checkRoles(ctx, verification, cloud, expected)
+	o.checkRoles(ctx, verification, cloud, expected, gate.growthTolerant)
 	o.checkAccounts(ctx, verification, cloud, expected)
 	o.checkFederation(ctx, verification, cloud, expected)
 	o.checkGrants(ctx, verification, cloud, expected, worker)
@@ -355,7 +398,7 @@ func (o *VerifyOptions) checkWorker(ctx context.Context, verification *Verificat
 
 // checkRoles diffs the expected union of custom-role permissions against the
 // project's custom roles.
-func (o *VerifyOptions) checkRoles(ctx context.Context, verification *Verification, cloud verifyClient, expected *expectedState) {
+func (o *VerifyOptions) checkRoles(ctx context.Context, verification *Verification, cloud verifyClient, expected *expectedState, growthTolerant bool) {
 	existing, err := cloud.ListProjectRoles(ctx)
 	if err != nil {
 		verification.Roles = []RoleVerification{{
@@ -391,9 +434,18 @@ func (o *VerifyOptions) checkRoles(ctx context.Context, verification *Verificati
 				actualSet[permission] = true
 			}
 			finding.ActualPermissions = sortedSet(actualSet)
-			if permissionSetsEqual(current.IncludedPermissions, want) {
+			switch {
+			case permissionSetsEqual(current.IncludedPermissions, want):
 				finding.Status = StatusMatches
-			} else {
+			case growthTolerant && rolePermissionsSubset(current.IncludedPermissions, want):
+				// A strict subset of the expected permissions: with growth
+				// tolerance (the update drift gate), this is a role the
+				// update will grow, not divergence. The standalone report
+				// classifies it as diverged — against the pins the customer
+				// asserts, a subset is drift.
+				finding.Status = StatusMissing
+				finding.Detail = "holds a subset of the expected permissions; the update grows the role to the target set"
+			default:
 				finding.Status = StatusDiverged
 				finding.Detail = roleDriftDetail(want, finding.ActualPermissions)
 			}

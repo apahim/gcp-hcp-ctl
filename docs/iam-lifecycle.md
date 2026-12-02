@@ -231,7 +231,11 @@ new version if you are recreating.
 
 **What if the update converged the cloud but the pin append failed?**
 The error says so explicitly. Re-run `iam update`: convergence is a no-op on
-the already-converged resources and the append is retried.
+the already-converged resources and the append is retried. The drift gate
+verifies against the pins plus the release being applied, so the
+partially-converged state the interrupted update left behind passes the gate
+— the re-run completes instead of demanding manual remediation of the
+permissions the update itself wrote.
 
 **Two installations share the project. Is destroy safe?**
 Yes. Discovery matches only resources attributable to your infra ID, the
