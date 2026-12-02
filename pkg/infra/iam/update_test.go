@@ -37,6 +37,12 @@ func (f *fakeUpdateClusters) Get(_ context.Context, _, _ string) (*gcpv1.Cluster
 	return f.cluster, f.err
 }
 
+// Namespace mirrors the platform client's choke point in tests: the
+// namespace is the project ID today.
+func (f *fakeUpdateClusters) Namespace(projectID string) (string, error) {
+	return projectID, nil
+}
+
 func (f *fakeUpdateClusters) AppendTemplateApplication(_ context.Context, _, _ string, expected []gcpv1.WIFConfigTemplateReference, application gcpv1.WIFConfigTemplateReference) (*gcpv1.Cluster, error) {
 	f.appendCall++
 	f.expected = append(f.expected, expected)

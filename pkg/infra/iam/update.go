@@ -32,6 +32,9 @@ import (
 type clusterUpdater interface {
 	Get(ctx context.Context, namespace, name string) (*gcpv1.Cluster, error)
 	AppendTemplateApplication(ctx context.Context, namespace, name string, expected []gcpv1.WIFConfigTemplateReference, application gcpv1.WIFConfigTemplateReference) (*gcpv1.Cluster, error)
+	// Namespace derives the platform API namespace for a project through
+	// the client, keeping the mapping at a single choke point.
+	Namespace(projectID string) (string, error)
 }
 
 // updateCloud is the cloud seam of the update: the verify seam (drift gate)
@@ -237,7 +240,11 @@ func (o *UpdateOptions) Run(ctx context.Context, clusters clusterUpdater, servic
 	result.Warnings = preview.Warnings
 
 	// Append the pin, guarded against the pins read at the start of the run.
-	if _, err := clusters.AppendTemplateApplication(ctx, platformapi.NamespaceForProject(o.ProjectID), o.ClusterName, pins, resolved.Reference); err != nil {
+	namespace, err := clusters.Namespace(o.ProjectID)
+	if err != nil {
+		return nil, fmt.Errorf("cloud converged but the cluster pin was not appended — re-running the update converges and appends: resolving the platform namespace for project %s: %w", o.ProjectID, err)
+	}
+	if _, err := clusters.AppendTemplateApplication(ctx, namespace, o.ClusterName, pins, resolved.Reference); err != nil {
 		return nil, fmt.Errorf("cloud converged but the cluster pin was not appended — re-running the update converges and appends: %w", err)
 	}
 	result.Applied = true

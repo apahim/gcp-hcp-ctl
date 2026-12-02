@@ -55,6 +55,9 @@ type verifyClient interface {
 // clusterGetter reads a Cluster from the platform API.
 type clusterGetter interface {
 	Get(ctx context.Context, namespace, name string) (*gcpv1.Cluster, error)
+	// Namespace derives the platform API namespace for a project through
+	// the client, keeping the mapping at a single choke point.
+	Namespace(projectID string) (string, error)
 }
 
 // VerifyOptions carries the verification inputs.
@@ -319,7 +322,11 @@ func (o *VerifyOptions) run(ctx context.Context, clusters clusterGetter, templat
 // catalog-driven IAM application list, the caller's project, an infra ID, an
 // OIDC issuer and the exact default Compute worker service account.
 func readInstallation(ctx context.Context, clusters clusterGetter, projectID, clusterName string) (*gcpv1.Cluster, string, string, error) {
-	cluster, err := clusters.Get(ctx, platformapi.NamespaceForProject(projectID), clusterName)
+	namespace, err := clusters.Namespace(projectID)
+	if err != nil {
+		return nil, "", "", fmt.Errorf("resolving the platform namespace for project %s: %w", projectID, err)
+	}
+	cluster, err := clusters.Get(ctx, namespace, clusterName)
 	if err != nil {
 		return nil, "", "", fmt.Errorf("reading cluster %s: %w", clusterName, err)
 	}

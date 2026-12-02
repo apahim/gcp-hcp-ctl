@@ -169,7 +169,10 @@ func (o *createOptions) run(cmd *cobra.Command, clusterName string) error {
 		return err
 	}
 
-	ns := platformapi.NamespaceForProject(bpo.projectID)
+	ns, err := client.Clusters().Namespace(bpo.projectID)
+	if err != nil {
+		return fmt.Errorf("resolving the platform namespace for project %s: %w", bpo.projectID, err)
+	}
 	created, err := client.Clusters().Create(cmd.Context(), ns, cluster)
 	if err != nil {
 		return decorateCreateError(err)

@@ -51,6 +51,12 @@ func (f fakeClusters) Get(_ context.Context, _, _ string) (*gcpv1.Cluster, error
 	return f.cluster, f.err
 }
 
+// Namespace mirrors the platform client's choke point in tests: the
+// namespace is the project ID today.
+func (f fakeClusters) Namespace(projectID string) (string, error) {
+	return projectID, nil
+}
+
 // fakeTemplates serves templates by name.
 type fakeTemplates struct {
 	templates map[string]*gcpv1.WIFConfigTemplate

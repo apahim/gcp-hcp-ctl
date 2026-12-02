@@ -86,3 +86,18 @@ func TestNamespaceForProject(t *testing.T) {
 		}
 	})
 }
+
+// TestClusterNamespaceChokePoint pins the namespace derivation surface: the
+// cluster client's Namespace method is the single place namespaces are
+// derived from projects, so a future change of derivation (project-number
+// namespaces resolved via the Resource Manager) changes only this client.
+func TestClusterNamespaceChokePoint(t *testing.T) {
+	c := &clusterClient{}
+	ns, err := c.Namespace("my-project")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if ns != "my-project" {
+		t.Fatalf("namespace = %q, want the project ID", ns)
+	}
+}

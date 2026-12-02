@@ -167,10 +167,23 @@ type ClusterInterface interface {
 	Patch(ctx context.Context, namespace, name string, patchData []byte) (*gcpv1.Cluster, error)
 	Delete(ctx context.Context, namespace, name string) error
 	AppendTemplateApplication(ctx context.Context, namespace, name string, expected []gcpv1.WIFConfigTemplateReference, application gcpv1.WIFConfigTemplateReference) (*gcpv1.Cluster, error)
+	// Namespace derives the platform API namespace for a GCP project. It is
+	// the single choke point for the namespace mapping: callers must not
+	// derive namespaces themselves, so a change of derivation (for example,
+	// namespaces keyed by project number, resolved via the Resource
+	// Manager and cached) stays local to this client.
+	Namespace(projectID string) (string, error)
 }
 
 type clusterClient struct {
 	restClient rest.Interface
+}
+
+// Namespace implements the namespace choke point on the cluster client.
+// Today the namespace is the project ID; the derivation is error-returning
+// so a future resolving implementation needs no signature change.
+func (c *clusterClient) Namespace(projectID string) (string, error) {
+	return NamespaceForProject(projectID), nil
 }
 
 func (c *clusterClient) Create(ctx context.Context, namespace string, cluster *gcpv1.Cluster) (*gcpv1.Cluster, error) {
