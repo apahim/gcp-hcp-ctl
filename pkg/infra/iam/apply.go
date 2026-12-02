@@ -8,6 +8,7 @@ import (
 	"github.com/go-logr/logr"
 
 	gcpiam "github.com/openshift-online/gcp-hcp-ctl/pkg/gcp/iam"
+	"github.com/openshift-online/gcp-hcp-ctl/pkg/infra/iam/plan"
 	iamv1 "google.golang.org/api/iam/v1"
 )
 
@@ -17,6 +18,7 @@ import (
 type applyClient interface {
 	previewClient
 	CreateProjectRole(ctx context.Context, role *iamv1.Role) (*iamv1.Role, error)
+	UpdateProjectRole(ctx context.Context, role *iamv1.Role) (*iamv1.Role, error)
 	CreateServiceAccount(ctx context.Context, accountID string, sa *iamv1.ServiceAccount) (*iamv1.ServiceAccount, error)
 	CreateWorkloadIdentityPool(ctx context.Context, parent, poolID string, pool *iamv1.WorkloadIdentityPool) error
 	CreateWorkloadIdentityProvider(ctx context.Context, parent, providerID string, provider *iamv1.WorkloadIdentityPoolProvider) error
@@ -294,4 +296,59 @@ func subjectMapping(mapping string) map[string]string {
 		}
 	}
 	return map[string]string{"google.subject": "assertion.sub"}
+}
+
+// convergeRole converges one existing custom role onto the rendered target
+// permission set. It is the update-path counterpart of the create path's
+// adopt-or-create: retention unions permissions across contract
+// applications, so a role held by an earlier application legitimately holds
+// a subset of the new target and is grown to it.
+//
+// The convergence is growth-only and fail-closed:
+//   - permissions already equal to the target: converged onto, no write;
+//   - a strict subset of the target: patched to the target set (etag-guarded
+//     against concurrent modification), recorded as updated;
+//   - anything else — permissions beyond the target, or a soft-deleted
+//     tombstone: refused. Shrinking or resurrecting a role is never
+//     automated; the drift gate reports it for manual remediation.
+//
+// Only the permission set is converged. Title and description drift is
+// cosmetic and left alone.
+func convergeRole(ctx context.Context, cloud applyClient, projectID string, role plan.CustomRole, current *iamv1.Role, receipt *Receipt, logger logr.Logger) error {
+	if current.Deleted {
+		return fmt.Errorf("custom role %s is a soft-deleted tombstone; deleted names stay reserved and are never undeleted automatically", role.ID)
+	}
+	switch {
+	case permissionSetsEqual(current.IncludedPermissions, role.Permissions):
+		receipt.record(ReceiptCustomRole, role.ID, ReceiptPreexisting, current.Etag)
+	case rolePermissionsSubset(current.IncludedPermissions, role.Permissions):
+		logger.Info("Growing custom role permissions to the rendered set", "role", role.ID, "permissions", len(role.Permissions))
+		updated, err := cloud.UpdateProjectRole(ctx, &iamv1.Role{
+			Name:                fmt.Sprintf("projects/%s/roles/%s", projectID, role.ID),
+			IncludedPermissions: role.Permissions,
+			Etag:                current.Etag,
+		})
+		if err != nil {
+			return fmt.Errorf("growing custom role %s permissions: %w", role.ID, err)
+		}
+		receipt.record(ReceiptCustomRole, role.ID, ReceiptUpdated, updated.Etag)
+	default:
+		return fmt.Errorf("custom role %s holds permissions beyond the rendered set; refusing to shrink — remove the diverged permissions manually and re-run", role.ID)
+	}
+	return nil
+}
+
+// rolePermissionsSubset reports whether every current permission is included
+// in the target set.
+func rolePermissionsSubset(current, target []string) bool {
+	targetSet := make(map[string]bool, len(target))
+	for _, permission := range target {
+		targetSet[permission] = true
+	}
+	for _, permission := range current {
+		if !targetSet[permission] {
+			return false
+		}
+	}
+	return true
 }

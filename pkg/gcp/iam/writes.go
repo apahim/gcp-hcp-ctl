@@ -27,6 +27,26 @@ func (c *Client) CreateProjectRole(ctx context.Context, role *iam.Role) (*iam.Ro
 	return created, nil
 }
 
+// UpdateProjectRole patches a project-level custom role and returns the
+// updated role including its new etag. Only the fields present in the body
+// are written; includedPermissions replaces the whole permission list. The
+// role's identity comes from the URL path, so the name is stripped from the
+// body, and an etag set on the passed role makes the write conditional:
+// Google rejects the patch when the role changed concurrently.
+func (c *Client) UpdateProjectRole(ctx context.Context, role *iam.Role) (*iam.Role, error) {
+	id := roleIDFromName(role.Name)
+	// projects.roles.patch derives identity from the URL path; a name inside
+	// the role body is rejected. Send a copy with the name stripped and keep
+	// the original for the error label.
+	body := *role
+	body.Name = ""
+	updated, err := c.iamService.Projects.Roles.Patch(fmt.Sprintf("projects/%s/roles/%s", c.ProjectID, id), &body).Context(ctx).Do()
+	if err != nil {
+		return nil, wrapAuthError(fmt.Sprintf("updating custom role %s", id), err)
+	}
+	return updated, nil
+}
+
 // roleIDFromName extracts the short role ID from a full resource name.
 func roleIDFromName(name string) string {
 	for i := len(name) - 1; i >= 0; i-- {

@@ -10,6 +10,7 @@ import (
 	"github.com/go-logr/logr"
 
 	gcpiam "github.com/openshift-online/gcp-hcp-ctl/pkg/gcp/iam"
+	"github.com/openshift-online/gcp-hcp-ctl/pkg/infra/iam/plan"
 	"google.golang.org/api/googleapi"
 	iamv1 "google.golang.org/api/iam/v1"
 )
@@ -46,6 +47,24 @@ func (f *fakeApplyCloud) CreateProjectRole(_ context.Context, role *iamv1.Role) 
 	}
 	f.createdRoles = append(f.createdRoles, id)
 	return &iamv1.Role{Name: role.Name, Etag: "etag-" + id}, nil
+}
+
+// UpdateProjectRole records the permission convergence and applies it to the
+// fake role list so re-reads observe the new state.
+func (f *fakeApplyCloud) UpdateProjectRole(_ context.Context, role *iamv1.Role) (*iamv1.Role, error) {
+	id := roleID(role.Name)
+	for _, existing := range f.roles {
+		if roleID(existing.Name) != id {
+			continue
+		}
+		if role.Etag != "" && role.Etag != existing.Etag {
+			return nil, &googleapi.Error{Code: 409, Message: "etag mismatch"}
+		}
+		existing.IncludedPermissions = append([]string{}, role.IncludedPermissions...)
+		existing.Etag = "etag-" + id + "-updated"
+		return &iamv1.Role{Name: existing.Name, Etag: existing.Etag}, nil
+	}
+	return nil, &googleapi.Error{Code: 404, Message: "role not found"}
 }
 
 func (f *fakeApplyCloud) CreateServiceAccount(_ context.Context, accountID string, sa *iamv1.ServiceAccount) (*iamv1.ServiceAccount, error) {
@@ -409,4 +428,73 @@ func TestReceiptBlockedCarriesFindings(t *testing.T) {
 	if receipt.Status != ReceiptBlocked || len(receipt.Blocking) == 0 {
 		t.Errorf("receipt: status=%s blocking=%v", receipt.Status, receipt.Blocking)
 	}
+}
+
+// TestConvergeRole checks the update-path role convergence is growth-only
+// and fail-closed: equal permissions converge with no write, a strict
+// subset grows to the target, and anything beyond the target or a
+// tombstone is refused.
+func TestConvergeRole(t *testing.T) {
+	const roleIDValue = "hcp_616263_hcpCloudControllerProject"
+	target := plan.CustomRole{ID: roleIDValue, Permissions: []string{"p.a", "p.b"}}
+	currentRole := func(permissions ...string) *iamv1.Role {
+		return &iamv1.Role{
+			Name:                "projects/test-project/roles/" + roleIDValue,
+			IncludedPermissions: permissions,
+			Etag:                "etag-old",
+		}
+	}
+
+	t.Run("When the permissions already match it should converge with no write", func(t *testing.T) {
+		cloud := newFakeApplyCloud(t)
+		cloud.roles = []*iamv1.Role{currentRole("p.a", "p.b")}
+		receipt := &Receipt{}
+		if err := convergeRole(t.Context(), cloud, "test-project", target, cloud.roles[0], receipt, logr.Discard()); err != nil {
+			t.Fatal(err)
+		}
+		if len(receipt.Resources) != 1 || receipt.Resources[0].State != ReceiptPreexisting {
+			t.Fatalf("receipt = %+v", receipt.Resources)
+		}
+		if len(cloud.roles[0].IncludedPermissions) != 2 {
+			t.Fatalf("permissions changed: %v", cloud.roles[0].IncludedPermissions)
+		}
+	})
+
+	t.Run("When the role holds a strict subset it should grow to the target", func(t *testing.T) {
+		cloud := newFakeApplyCloud(t)
+		cloud.roles = []*iamv1.Role{currentRole("p.a")}
+		receipt := &Receipt{}
+		if err := convergeRole(t.Context(), cloud, "test-project", target, cloud.roles[0], receipt, logr.Discard()); err != nil {
+			t.Fatal(err)
+		}
+		if len(receipt.Resources) != 1 || receipt.Resources[0].State != ReceiptUpdated {
+			t.Fatalf("receipt = %+v", receipt.Resources)
+		}
+		got := cloud.roles[0].IncludedPermissions
+		if len(got) != 2 || got[0] != "p.a" || got[1] != "p.b" {
+			t.Fatalf("permissions = %v, want the target set", got)
+		}
+	})
+
+	t.Run("When the role holds permissions beyond the target it should refuse", func(t *testing.T) {
+		cloud := newFakeApplyCloud(t)
+		cloud.roles = []*iamv1.Role{currentRole("p.a", "p.foreign")}
+		err := convergeRole(t.Context(), cloud, "test-project", target, cloud.roles[0], &Receipt{}, logr.Discard())
+		if err == nil || !strings.Contains(err.Error(), "refusing to shrink") {
+			t.Fatalf("error = %v, want shrink refusal", err)
+		}
+		if len(cloud.roles[0].IncludedPermissions) != 2 {
+			t.Fatalf("permissions changed on refusal: %v", cloud.roles[0].IncludedPermissions)
+		}
+	})
+
+	t.Run("When the role is a soft-deleted tombstone it should refuse", func(t *testing.T) {
+		cloud := newFakeApplyCloud(t)
+		cloud.roles = []*iamv1.Role{currentRole("p.a")}
+		cloud.roles[0].Deleted = true
+		err := convergeRole(t.Context(), cloud, "test-project", target, cloud.roles[0], &Receipt{}, logr.Discard())
+		if err == nil || !strings.Contains(err.Error(), "tombstone") {
+			t.Fatalf("error = %v, want tombstone refusal", err)
+		}
+	})
 }

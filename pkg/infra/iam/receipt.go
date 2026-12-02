@@ -37,6 +37,11 @@ const (
 	// content (or, for accounts and federation resources, the planned name)
 	// and was converged onto rather than recreated.
 	ReceiptPreexisting = "preexisting"
+	// ReceiptUpdated means the resource already existed and this run changed
+	// it to reach the planned content: a custom role whose permissions were
+	// grown to the rendered union. Growth only — a run never removes content
+	// from a converged resource.
+	ReceiptUpdated = "updated"
 )
 
 // ReceiptResource records one planned resource and how the run converged it.
