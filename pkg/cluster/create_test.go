@@ -444,6 +444,35 @@ func TestBuildPayloadFromConfigs(t *testing.T) {
 		assertErrorMsgContains(t, err, "re-run 'gcphcpctl iam create")
 	})
 
+	t.Run("When --project differs from the IAM receipt it should return error", func(t *testing.T) {
+		dir := t.TempDir()
+		iamFile := writeReceiptFile(t, dir, validIAMReceipt())
+
+		_, err := buildPayloadFromConfigs(iamFile, netFile(t, dir), buildPayloadOptions{
+			clusterName:  "cl",
+			infraID:      "cl",
+			projectID:    "other-project",
+			oidcEndpoint: "https://oidc.test",
+		})
+		if err == nil {
+			t.Fatal("expected error for receipt project mismatch")
+		}
+		assertErrorMsgContains(t, err, "IAM config projectId \"my-project\" does not match --project \"other-project\"")
+	})
+
+	t.Run("When --project is absent it should adopt the IAM receipt's project", func(t *testing.T) {
+		dir := t.TempDir()
+		iamFile := writeReceiptFile(t, dir, validIAMReceipt())
+
+		cluster, err := buildPayloadFromConfigs(iamFile, netFile(t, dir), buildPayloadOptions{clusterName: "cl", infraID: "cl", oidcEndpoint: "https://oidc.test"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cluster.Spec.Platform.GCP.ProjectID != "my-project" {
+			t.Fatalf("project = %q, want the receipt's my-project", cluster.Spec.Platform.GCP.ProjectID)
+		}
+	})
+
 	t.Run("When IAM config is a blocked receipt it should be refused", func(t *testing.T) {
 		dir := t.TempDir()
 		receipt := validIAMReceipt()

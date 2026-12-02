@@ -241,6 +241,11 @@ func buildPayloadFromConfigs(iamConfigFile, networkConfigFile string, opts build
 	opts.infraID = iamConfig.InfraID
 	if opts.projectID == "" {
 		opts.projectID = iamConfig.ProjectID
+	} else if iamConfig.ProjectID != "" && iamConfig.ProjectID != opts.projectID {
+		// Refuse client-side with a clear message: the server would reject
+		// the mismatched component account emails anyway, and --dry-run
+		// would print a payload that could never be created.
+		return nil, fmt.Errorf("IAM config projectId %q does not match --project %q; the receipt's resources live in its own project", iamConfig.ProjectID, opts.projectID)
 	}
 
 	networkData, err := os.ReadFile(networkConfigFile)
