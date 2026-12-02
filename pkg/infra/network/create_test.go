@@ -1,16 +1,15 @@
 package network
 
 import (
-	"context"
+	"bytes"
 	"encoding/json"
-	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/go-logr/logr"
-	gcpservices "github.com/openshift-online/gcp-hcp-ctl/pkg/gcp/services"
 )
 
 func TestCreateOptionsValidateInputs(t *testing.T) {
@@ -254,43 +253,70 @@ func TestNewCreateCommand(t *testing.T) {
 	})
 }
 
-func TestCreateReadinessAndDryRun(t *testing.T) {
+func TestCreateDryRun(t *testing.T) {
 	for _, tc := range []struct {
-		name         string
-		dryRun, fail bool
+		name, cidr              string
+		existingOutput, invalid bool
 	}{
-		{name: "dry run does not create resources or overwrite output", dryRun: true},
-		{name: "failed preflight blocks creation", fail: true},
-		{name: "failed preflight blocks dry run", dryRun: true, fail: true},
+		{name: "default network preview"},
+		{name: "custom subnet and existing output", cidr: "10.20.0.0/24", existingOutput: true},
+		{name: "invalid subnet is still rejected", cidr: "invalid", invalid: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "network.json")
-			if err := os.WriteFile(path, []byte("keep existing output"), 0600); err != nil {
-				t.Fatal(err)
+			dir := t.TempDir()
+			t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", filepath.Join(dir, "no-credentials.json"))
+			path := filepath.Join(dir, "network.json")
+			if tc.existingOutput {
+				if err := os.WriteFile(path, []byte("keep existing output"), 0600); err != nil {
+					t.Fatal(err)
+				}
 			}
-			opts := &CreateOptions{ProjectID: "my-project", Region: "us-east1", InfraID: "test-infra", OutputFile: path, DryRun: tc.dryRun}
-			failure := errors.New("insufficient NETWORKS quota")
-			called := false
-			err := opts.run(t.Context(), logr.Discard(), func(_ context.Context, project string, plan gcpservices.Plan, _ logr.Logger) error {
-				called = true
-				if project != opts.ProjectID || plan.NetworkInfraID != opts.InfraID || plan.Region != opts.Region {
-					t.Fatalf("unexpected readiness plan: %s %+v", project, plan)
+			cmd := NewCreateCommand()
+			cmd.Flags().String("project", "my-project", "")
+			cmd.Flags().String("region", "us-east1", "")
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			cmd.SetErr(io.Discard)
+			args := []string{"preview", "--dry-run", "--output-file", path}
+			if tc.cidr != "" {
+				args = append(args, "--vpc-cidr", tc.cidr)
+			}
+			cmd.SetArgs(args)
+			err := cmd.Execute()
+			if tc.invalid {
+				if err == nil || out.Len() != 0 {
+					t.Fatalf("invalid dry run: output=%q error=%v", out.String(), err)
 				}
-				if tc.fail {
-					return failure
+			} else {
+				if err != nil {
+					t.Fatal(err)
 				}
-				return nil
-			})
-			if !called || (tc.fail && !errors.Is(err, failure)) || (!tc.fail && err != nil) {
-				t.Fatalf("unexpected readiness result: called=%v err=%v", called, err)
+				header, body, ok := strings.Cut(out.String(), "\n")
+				if !ok || !strings.Contains(header, "not provisioned") {
+					t.Fatalf("missing preview label: %s", out.String())
+				}
+				var plan map[string]string
+				if err := json.Unmarshal([]byte(body), &plan); err != nil {
+					t.Fatal(err)
+				}
+				wantCIDR := tc.cidr
+				if wantCIDR == "" {
+					wantCIDR = DefaultSubnetCIDR
+				}
+				for key, want := range map[string]string{"projectId": "my-project", "region": "us-east1", "network": "preview-network", "subnet": "preview-subnet", "subnetCIDR": wantCIDR, "router": "preview-router", "nat": "preview-nat"} {
+					if plan[key] != want {
+						t.Errorf("%s = %q, want %q", key, plan[key], want)
+					}
+				}
 			}
 			data, err := os.ReadFile(path)
-			if err != nil || string(data) != "keep existing output" {
-				t.Fatalf("output changed during preflight: %q %v", data, err)
+			if tc.existingOutput {
+				if err != nil || string(data) != "keep existing output" {
+					t.Fatalf("dry run overwrote output: %q %v", data, err)
+				}
+			} else if !os.IsNotExist(err) {
+				t.Fatalf("dry run created an output file: %q %v", data, err)
 			}
 		})
-	}
-	if NewCreateCommand().Flags().Lookup("dry-run") == nil {
-		t.Fatal("missing dry-run flag")
 	}
 }

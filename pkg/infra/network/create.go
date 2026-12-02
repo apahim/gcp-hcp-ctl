@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"os"
 
 	"github.com/go-logr/logr"
 	gcpservices "github.com/openshift-online/gcp-hcp-ctl/pkg/gcp/services"
+	"github.com/openshift-online/gcp-hcp-ctl/pkg/output"
 	"github.com/spf13/cobra"
 )
 
@@ -24,7 +26,6 @@ type CreateOptions struct {
 	InfraID    string
 	VPCCidr    string
 	OutputFile string
-	DryRun     bool
 }
 
 type CreateOutput struct {
@@ -41,6 +42,7 @@ type CreateOutput struct {
 }
 
 func NewCreateCommand() *cobra.Command {
+	var dryRun bool
 	opts := &CreateOptions{
 		VPCCidr: DefaultSubnetCIDR,
 	}
@@ -76,13 +78,16 @@ All operations are idempotent and safe to run multiple times.`,
 			return opts.ValidateInputs()
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if dryRun {
+				return opts.printDryRun(cmd.OutOrStdout())
+			}
 			logger := logr.FromSlogHandler(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 			return opts.Run(cmd.Context(), logger)
 		},
 	}
 
 	cmd.Flags().StringVar(&opts.VPCCidr, "vpc-cidr", opts.VPCCidr, "CIDR block for the subnet")
-	cmd.Flags().BoolVar(&opts.DryRun, "dry-run", false, "Check project readiness without creating resources or writing output files")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Preview planned infrastructure without creating resources")
 	cmd.Flags().StringVar(&opts.OutputFile, "output-file", "", "Path to output JSON file with resource details (default: stdout)")
 
 	return cmd
@@ -114,18 +119,8 @@ func (o *CreateOptions) applyDefaults() {
 }
 
 func (o *CreateOptions) Run(ctx context.Context, logger logr.Logger) error {
-	return o.run(ctx, logger, gcpservices.CheckReadiness)
-}
-
-func (o *CreateOptions) run(ctx context.Context, logger logr.Logger, check gcpservices.Check) error {
-	plan := gcpservices.Plan{Region: o.Region, NetworkInfraID: o.InfraID}
-	if err := check(ctx, o.ProjectID, plan, logger); err != nil {
+	if err := gcpservices.CheckEnabled(ctx, o.ProjectID, logger); err != nil {
 		return err
-	}
-
-	if o.DryRun {
-		logger.Info("Dry run: network readiness checks finished; no resources created")
-		return nil
 	}
 
 	result, err := o.CreateNetwork(ctx, logger)
@@ -144,7 +139,7 @@ func (o *CreateOptions) run(ctx context.Context, logger logr.Logger, check gcpse
 // CreateNetwork provisions the VPC network, subnet, and firewall rule. It
 // does not itself verify that the required Google Cloud services are enabled
 // in the project; the network create command checks this before calling, and
-// programmatic callers must do the same (see gcpservices.CheckReadiness).
+// programmatic callers must do the same (see gcpservices.CheckEnabled).
 func (o *CreateOptions) CreateNetwork(ctx context.Context, logger logr.Logger) (*CreateOutput, error) {
 	logger.Info("Creating GCP network infrastructure",
 		"projectID", o.ProjectID, "region", o.Region, "infraID", o.InfraID)
@@ -215,4 +210,26 @@ func (o *CreateOptions) writeOutput(result *CreateOutput, logger logr.Logger) er
 		return fmt.Errorf("failed to write result: %w", err)
 	}
 	return nil
+}
+
+// printDryRun previews names and configuration without constructing a GCP client.
+func (o *CreateOptions) printDryRun(w io.Writer) error {
+	cidr := o.VPCCidr
+	if cidr == "" {
+		cidr = DefaultSubnetCIDR
+	}
+	manager := &Manager{infraID: o.InfraID}
+	plan := map[string]string{
+		"projectId":  o.ProjectID,
+		"region":     o.Region,
+		"network":    manager.formatNetworkName(),
+		"subnet":     manager.formatSubnetName(),
+		"subnetCIDR": cidr,
+		"router":     manager.formatRouterName(),
+		"nat":        manager.formatNATName(),
+	}
+	if _, err := fmt.Fprintln(w, "Dry run — planned network infrastructure (not provisioned):"); err != nil {
+		return err
+	}
+	return output.PrintJSON(w, plan)
 }

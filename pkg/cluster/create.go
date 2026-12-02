@@ -5,15 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"os"
 	"regexp"
 	"strings"
 
-	"github.com/go-logr/logr"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/discovery"
-	gcpservices "github.com/openshift-online/gcp-hcp-ctl/pkg/gcp/services"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/infra/iam"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/infra/network"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/platformapi"
@@ -51,10 +48,6 @@ type createOptions struct {
 }
 
 func newCreateCmd() *cobra.Command {
-	return newCreateCmdWithReadiness(gcpservices.CheckReadiness)
-}
-
-func newCreateCmdWithReadiness(check gcpservices.Check) *cobra.Command {
 	opts := &createOptions{}
 
 	cmd := &cobra.Command{
@@ -87,7 +80,7 @@ after the cluster exists.`,
 		},
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return opts.run(cmd, args[0], check)
+			return opts.run(cmd, args[0])
 		},
 	}
 
@@ -98,13 +91,13 @@ after the cluster exists.`,
 	cmd.Flags().StringVar(&opts.version, "version", "", "OCP version (e.g. 5.0.0)")
 	cmd.Flags().StringVar(&opts.channelGroup, "channel-group", "stable", "Release channel group")
 	_ = cmd.Flags().MarkHidden("channel-group")
-	cmd.Flags().BoolVar(&opts.dryRun, "dry-run", false, "Check readiness and show payload without creating")
+	cmd.Flags().BoolVar(&opts.dryRun, "dry-run", false, "Show payload without creating")
 	cmd.Flags().StringVarP(&opts.outputFmt, "output", "o", "text", "Output format: text, json, yaml")
 
 	return cmd
 }
 
-func (o *createOptions) run(cmd *cobra.Command, clusterName string, check gcpservices.Check) error {
+func (o *createOptions) run(cmd *cobra.Command, clusterName string) error {
 	if o.iamConfigFile == "" {
 		return fmt.Errorf("--iam-config-file is required; create IAM resources first with 'gcphcpctl iam create'")
 	}
@@ -160,11 +153,6 @@ func (o *createOptions) run(cmd *cobra.Command, clusterName string, check gcpser
 
 	cluster, err := buildPayloadFromConfigs(o.iamConfigFile, o.networkConfigFile, bpo)
 	if err != nil {
-		return err
-	}
-
-	logger := logr.FromSlogHandler(slog.NewTextHandler(cmd.ErrOrStderr(), nil))
-	if err := check(cmd.Context(), cluster.Spec.Platform.GCP.ProjectID, gcpservices.Plan{DNSZones: 1}, logger); err != nil {
 		return err
 	}
 

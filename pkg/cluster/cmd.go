@@ -11,7 +11,6 @@ import (
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/auth"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/config"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/discovery"
-	gcpservices "github.com/openshift-online/gcp-hcp-ctl/pkg/gcp/services"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/output"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/platformapi"
 	gcpv1 "github.com/openshift-online/gecko/platform-api/api/public/v1"
@@ -31,10 +30,6 @@ const (
 // resolved configuration (including the discovered platform API endpoint),
 // populated by the root command's PersistentPreRunE before any subcommand runs.
 func NewClusterCmd(effective *config.Config) *cobra.Command {
-	return newClusterCmd(effective, gcpservices.CheckReadiness)
-}
-
-func newClusterCmd(effective *config.Config, check gcpservices.Check) *cobra.Command {
 	var clusterCmd *cobra.Command
 	clusterCmd = &cobra.Command{
 		Use:   "cluster",
@@ -66,7 +61,7 @@ func newClusterCmd(effective *config.Config, check gcpservices.Check) *cobra.Com
 		},
 	}
 
-	clusterCmd.AddCommand(newCreateCmdWithReadiness(check))
+	clusterCmd.AddCommand(newCreateCmd())
 	clusterCmd.AddCommand(newGetCmd())
 	clusterCmd.AddCommand(newListCmd())
 	clusterCmd.AddCommand(newDeleteCmd())

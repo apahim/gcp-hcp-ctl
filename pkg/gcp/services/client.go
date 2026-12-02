@@ -1,5 +1,5 @@
-// Package services provides read-only Google Cloud service and project
-// readiness checks before infrastructure is created.
+// Package services provides a client for verifying that required Google
+// Cloud services are enabled in a project, via the Service Usage API.
 package services
 
 import (
@@ -50,8 +50,8 @@ var RequiredServices = []string{
 
 // CheckEnabled verifies that every service in RequiredServices is enabled
 // in project, using Application Default Credentials. It is the single
-// API-only entry point. CLI create commands use CheckReadiness to add project,
-// billing and allocation checks around the same CheckRequiredEnabled method.
+// preflight entry point for the CLI's infrastructure commands; each command
+// invokes it once, before any resources are created.
 func CheckEnabled(ctx context.Context, projectID string, logger logr.Logger) error {
 	client, err := NewClient(ctx, projectID)
 	if err != nil {

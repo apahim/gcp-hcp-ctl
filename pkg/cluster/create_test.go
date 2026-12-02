@@ -13,9 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/go-logr/logr"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/discovery"
-	gcpservices "github.com/openshift-online/gcp-hcp-ctl/pkg/gcp/services"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/infra/iam"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/infra/iam/plan"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/infra/network"
@@ -762,77 +760,52 @@ func TestNewCreateCmdEnableIngressFlag(t *testing.T) {
 	}
 }
 
-func TestCreateReadinessAndDryRun(t *testing.T) {
-	for _, tc := range []struct {
-		name         string
-		dryRun, fail bool
-	}{
-		{name: "dry run verifies readiness without posting", dryRun: true},
-		{name: "failed readiness blocks create", fail: true},
-		{name: "failed readiness blocks dry run", dryRun: true, fail: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodGet || !strings.Contains(r.URL.Path, "/versions/") {
-					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
-					http.Error(w, "unexpected request", 500)
-					return
-				}
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(`{"apiVersion":"gcp.managed.openshift.io/v1","kind":"Version","metadata":{"name":"5.0.0"},"spec":{"channelGroups":["stable"]}}`))
-			}))
-			defer server.Close()
-			client, err := platformapi.NewClientForTest(server.URL, "my-project")
-			if err != nil {
-				t.Fatal(err)
-			}
-			dir := t.TempDir()
-			iamFile, networkFile := filepath.Join(dir, "iam.json"), filepath.Join(dir, "network.json")
-			data, err := json.Marshal(validIAMOutput())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(iamFile, data, 0600); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(networkFile, []byte(`{"projectId":"my-project","region":"us-east1","networkName":"my-vpc","subnetName":"my-subnet"}`), 0600); err != nil {
-				t.Fatal(err)
-			}
-			failure := errors.New("cannot verify Cloud DNS zone inventory")
-			called := false
-			check := func(_ context.Context, project string, plan gcpservices.Plan, _ logr.Logger) error {
-				called = true
-				if project != "my-project" || plan.DNSZones != 1 {
-					t.Fatalf("unexpected readiness plan: %s %+v", project, plan)
-				}
-				if tc.fail {
-					return failure
-				}
-				return nil
-			}
-			cmd := newCreateCmdWithReadiness(check)
-			cmd.Flags().String("project", "my-project", "")
-			cmd.Flags().String("region", "us-east1", "")
-			ctx := context.WithValue(t.Context(), clientKey, client)
-			cmd.SetContext(context.WithValue(ctx, regionInfoKey, discovery.RegionInfo{OIDCIssuer: "https://oidc.example.test"}))
-			var out bytes.Buffer
-			cmd.SetOut(&out)
-			cmd.SetErr(io.Discard)
-			args := []string{"test-cluster", "--iam-config-file", iamFile, "--network-config-file", networkFile, "--version", "5.0.0"}
-			if tc.dryRun {
-				args = append(args, "--dry-run")
-			}
-			cmd.SetArgs(args)
-			err = cmd.Execute()
-			if !called || (tc.fail && !errors.Is(err, failure)) || (!tc.fail && err != nil) {
-				t.Fatalf("unexpected readiness result: called=%v err=%v", called, err)
-			}
-			if tc.fail && out.Len() != 0 {
-				t.Fatalf("failed readiness printed dry-run success: %s", out.String())
-			}
-			if !tc.fail && !strings.Contains(out.String(), "would POST") {
-				t.Fatalf("missing dry-run request: %s", out.String())
-			}
-		})
+func TestCreateDryRunWithoutGoogleCredentials(t *testing.T) {
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", filepath.Join(t.TempDir(), "no-credentials.json"))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || !strings.Contains(r.URL.Path, "/versions/") {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			http.Error(w, "unexpected request", 500)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"apiVersion":"gcp.managed.openshift.io/v1","kind":"Version","metadata":{"name":"5.0.0"},"spec":{"channelGroups":["stable"]}}`))
+	}))
+	defer server.Close()
+	client, err := platformapi.NewClientForTest(server.URL, "my-project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	iamFile, networkFile := filepath.Join(dir, "iam.json"), filepath.Join(dir, "network.json")
+	data, err := json.Marshal(validIAMOutput())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(iamFile, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(networkFile, []byte(`{"projectId":"my-project","region":"us-east1","networkName":"my-vpc","subnetName":"my-subnet"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := newCreateCmd()
+	cmd.Flags().String("project", "my-project", "")
+	cmd.Flags().String("region", "us-east1", "")
+	ctx := context.WithValue(t.Context(), clientKey, client)
+	cmd.SetContext(context.WithValue(ctx, regionInfoKey, discovery.RegionInfo{OIDCIssuer: "https://oidc.example.test"}))
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs([]string{"test-cluster", "--iam-config-file", iamFile, "--network-config-file", networkFile, "--version", "5.0.0", "--dry-run"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	_, body, ok := strings.Cut(out.String(), "\n")
+	if !ok || !strings.Contains(out.String(), "would POST") {
+		t.Fatalf("missing preview: %s", out.String())
+	}
+	var cluster gcpv1.Cluster
+	if err := json.Unmarshal([]byte(body), &cluster); err != nil || cluster.Name != "test-cluster" {
+		t.Fatalf("invalid preview: %s %v", body, err)
 	}
 }

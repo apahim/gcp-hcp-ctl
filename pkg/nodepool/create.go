@@ -1,12 +1,9 @@
 package nodepool
 
 import (
-	"encoding/json"
 	"fmt"
-	"log/slog"
 
-	"github.com/go-logr/logr"
-	gcpservices "github.com/openshift-online/gcp-hcp-ctl/pkg/gcp/services"
+	"github.com/openshift-online/gcp-hcp-ctl/pkg/output"
 	gcpv1 "github.com/openshift-online/gecko/platform-api/api/public/v1"
 	"github.com/spf13/cobra"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -27,10 +24,6 @@ type createOptions struct {
 }
 
 func newCreateCmd() *cobra.Command {
-	return newCreateCmdWithReadiness(gcpservices.CheckReadiness)
-}
-
-func newCreateCmdWithReadiness(check gcpservices.Check) *cobra.Command {
 	opts := &createOptions{}
 
 	cmd := &cobra.Command{
@@ -54,7 +47,7 @@ func newCreateCmdWithReadiness(check gcpservices.Check) *cobra.Command {
 		},
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return opts.run(cmd, args[0], check)
+			return opts.run(cmd, args[0])
 		},
 	}
 
@@ -67,7 +60,7 @@ func newCreateCmdWithReadiness(check gcpservices.Check) *cobra.Command {
 	cmd.Flags().StringVar(&opts.subnet, "subnet", "", "GCP subnet name")
 	cmd.Flags().StringVar(&opts.version, "version", "", "OCP version (e.g. 5.0.0) (required)")
 	cmd.Flags().StringVar(&opts.channelGroup, "channel-group", "stable", "Channel group: stable, fast, candidate, eus")
-	cmd.Flags().BoolVar(&opts.dryRun, "dry-run", false, "Check readiness and show the request without creating a nodepool")
+	cmd.Flags().BoolVar(&opts.dryRun, "dry-run", false, "Show payload without creating")
 	cmd.Flags().StringVarP(&opts.outputFmt, "output", "o", "text", "Output format: text, json, yaml")
 
 	_ = cmd.MarkFlagRequired("cluster")
@@ -77,24 +70,21 @@ func newCreateCmdWithReadiness(check gcpservices.Check) *cobra.Command {
 	return cmd
 }
 
-func (o *createOptions) run(cmd *cobra.Command, npName string, check gcpservices.Check) error {
+func (o *createOptions) run(cmd *cobra.Command, npName string) error {
 	if err := o.validate(); err != nil {
 		return err
+	}
+
+	if o.dryRun {
+		if _, err := fmt.Fprintln(cmd.OutOrStdout(), "Dry run — would POST this payload:"); err != nil {
+			return err
+		}
+		return output.PrintJSON(cmd.OutOrStdout(), o.buildNodePool(npName))
 	}
 
 	client := clientFromCmd(cmd)
 	ctx := cmd.Context()
 	ns := client.Namespace()
-	logger := logr.FromSlogHandler(slog.NewTextHandler(cmd.ErrOrStderr(), nil))
-	plan := gcpservices.Plan{Workers: &gcpservices.WorkerPlan{
-		Zone: o.zone, MachineType: o.instanceType, Count: int64(o.replicas), DiskSizeGB: o.diskSize, DiskType: o.diskType,
-	}}
-	if err := check(ctx, client.Project(), plan, logger); err != nil {
-		return err
-	}
-	if o.dryRun {
-		return json.NewEncoder(cmd.OutOrStdout()).Encode(o.buildNodePool(npName))
-	}
 
 	created, err := client.NodePools().Create(ctx, ns, o.buildNodePool(npName))
 	if err != nil {
