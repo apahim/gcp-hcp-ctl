@@ -107,9 +107,12 @@ type Receipt struct {
 	// mu guards the mutable fields against the interrupt handler, which
 	// flushes a partial receipt while apply may still be recording. The
 	// emitted flag makes the flush idempotent: exactly one receipt document
-	// is written per run.
-	mu      sync.Mutex
-	emitted bool
+	// is written per run. writeErr records that document's write failure,
+	// if any, so the failure survives later no-op flushes and stays visible
+	// to every goroutine through the same lock.
+	mu       sync.Mutex
+	emitted  bool
+	writeErr error
 }
 
 // newReceipt builds the receipt skeleton from a completed preview, before any
@@ -163,8 +166,8 @@ func (r *Receipt) pendingLocked() bool {
 // flush writes the receipt exactly once. status, when non-empty, is stamped
 // on the document; write is invoked under the receipt lock so it never
 // observes a half-recorded resource. A write failure is returned — and
-// logged — so the caller can fail the command instead of letting a script
-// read a missing or stale receipt file.
+// logged — and recorded under the same lock, so it survives later write-once
+// no-op flushes and remains readable by any goroutine through WriteError.
 func (r *Receipt) flush(status string, write func(*Receipt) error, logger logr.Logger) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -176,10 +179,22 @@ func (r *Receipt) flush(status string, write func(*Receipt) error, logger logr.L
 		r.Status = status
 	}
 	if err := write(r); err != nil {
+		r.writeErr = err
 		logger.Error(err, "Failed to write receipt")
 		return err
 	}
 	return nil
+}
+
+// WriteError returns the recorded receipt-write failure, if any. It is safe
+// to call from any goroutine, and the failure remains reported after later
+// no-op flushes, so a run's exit path can always surface it — including a
+// failure recorded by the interrupt handler while the main flow was still
+// converging.
+func (r *Receipt) WriteError() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.writeErr
 }
 
 // IngressServiceAccountName is the component name of the optional

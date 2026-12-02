@@ -89,8 +89,11 @@ explicitly, or pass --cluster-name to have a compliant ID generated from the
 cluster name — the generated ID is printed and recorded in the receipt, and
 must be re-used verbatim to re-run a partial create or to destroy later.
 
-A receipt is written on every exit path (default: stdout; --output-file to
-keep it). Pass it to 'gcphcpctl cluster create --iam-config-file'. Only a
+A receipt is written on every exit path once the contract is resolved and
+the plan is rendered (default: stdout; --output-file to keep it). Failures
+before that point — authentication, discovery, catalog resolution — exit
+without a receipt: the run has not yet decided anything about the project.
+Pass the receipt to 'gcphcpctl cluster create --iam-config-file'. Only a
 complete receipt may be wired into a cluster.`,
 		Args:         cobra.MaximumNArgs(1),
 		SilenceUsage: true,
@@ -273,15 +276,13 @@ func (o *CreateOptions) runCreate(cmd *cobra.Command, effective *config.Config, 
 		return err
 	}
 	receipt := newReceipt(preview)
-	// receiptErr records a receipt-write failure from any exit path: the
-	// receipt is the durable record of what the run did, so a failure to
-	// write it must fail the command rather than let a script read a
-	// missing or stale file.
-	var receiptErr error
+	// A receipt-write failure is recorded inside the receipt under its
+	// lock, so it is visible to the main flow even when the interrupt
+	// handler performed the (failed) write: the exit paths below read it
+	// with WriteError and fail the command rather than let a script read a
+	// missing or stale receipt file.
 	flush := func(status string) {
-		if err := receipt.flush(status, func(rc *Receipt) error { return o.writeReceipt(cmd, rc) }, logger); err != nil {
-			receiptErr = fmt.Errorf("writing the receipt: %w", err)
-		}
+		_ = receipt.flush(status, func(rc *Receipt) error { return o.writeReceipt(cmd, rc) }, logger)
 	}
 	interrupted := make(chan os.Signal, 1)
 	signal.Notify(interrupted, os.Interrupt, syscall.SIGTERM)
@@ -308,7 +309,7 @@ func (o *CreateOptions) runCreate(cmd *cobra.Command, effective *config.Config, 
 			}
 		}
 		flush(ReceiptBlocked)
-		return errors.Join(fmt.Errorf("preflight found %d blocking condition(s); nothing was created", len(preview.Blocking)), receiptErr)
+		return errors.Join(fmt.Errorf("preflight found %d blocking condition(s); nothing was created", len(preview.Blocking)), receipt.WriteError())
 	}
 
 	// Show the operator what is about to happen, then converge. Human-readable
@@ -321,7 +322,7 @@ func (o *CreateOptions) runCreate(cmd *cobra.Command, effective *config.Config, 
 	logger.Info("Preflight clean, creating installation resources")
 	if err := apply(ctx, preview, cloud, receipt, logger); err != nil {
 		flush(ReceiptPartial)
-		return errors.Join(err, receiptErr)
+		return errors.Join(err, receipt.WriteError())
 	}
 	created, preexisting := 0, 0
 	for _, resource := range receipt.Resources {
@@ -333,8 +334,8 @@ func (o *CreateOptions) runCreate(cmd *cobra.Command, effective *config.Config, 
 	}
 	logger.Info("Installation IAM converged", "created", created, "preexisting", preexisting, "fingerprint", preview.Fingerprint)
 	flush(ReceiptComplete)
-	if receiptErr != nil {
-		return fmt.Errorf("the installation IAM converged, but the receipt could not be written — re-running create is safe, it converges and re-emits the receipt: %w", receiptErr)
+	if err := receipt.WriteError(); err != nil {
+		return fmt.Errorf("the installation IAM converged, but the receipt could not be written — re-running create is safe, it converges and re-emits the receipt: %w", err)
 	}
 	return nil
 }

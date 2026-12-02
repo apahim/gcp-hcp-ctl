@@ -395,9 +395,11 @@ which granted permissions rely on Google's testing surface.
 
 The run converges: existing resources with exactly the planned content are
 adopted, absent ones are created, and re-running after a partial failure
-completes the remainder. A receipt is written on every exit path (stdout by
-default, `--output-file` to keep it) with a `status` of `complete`, `partial`
-or `blocked`.
+completes the remainder. A receipt is written on every exit path once the
+contract is resolved and the plan is rendered (stdout by default,
+`--output-file` to keep it) with a `status` of `complete`, `partial` or
+`blocked`; earlier failures — authentication, discovery, catalog resolution
+— exit without a receipt, as nothing has been decided about the project yet.
 
 `cluster create --iam-config-file` only accepts a complete receipt: partial,
 blocked, pre-catalog legacy files and receipts missing their contract pinning

@@ -42,6 +42,36 @@ func TestReceiptFlushPropagatesWriteError(t *testing.T) {
 	}
 }
 
+// TestReceiptWriteErrorPreservedAcrossFlushes checks the recorded write
+// failure survives write-once no-op flushes and stays readable through
+// WriteError — the property the interrupt path relies on: a handler flush
+// whose write fails must still fail the main flow's exit, even though the
+// main flow's own flush is a no-op.
+func TestReceiptWriteErrorPreservedAcrossFlushes(t *testing.T) {
+	receipt := &Receipt{}
+
+	if err := receipt.flush(ReceiptPartial, func(*Receipt) error { return errors.New("disk full") }, quietLogger()); err == nil {
+		t.Fatal("first flush error = nil, want the write failure")
+	}
+
+	// A later no-op flush returns nil but must not clear the record.
+	if err := receipt.flush(ReceiptComplete, func(*Receipt) error { return nil }, quietLogger()); err != nil {
+		t.Fatalf("second flush error = %v, want write-once no-op", err)
+	}
+	if err := receipt.WriteError(); err == nil || !strings.Contains(err.Error(), "disk full") {
+		t.Fatalf("WriteError = %v, want the preserved write failure", err)
+	}
+
+	// A receipt that wrote successfully reports no error.
+	clean := &Receipt{}
+	if err := clean.flush(ReceiptComplete, func(*Receipt) error { return nil }, quietLogger()); err != nil {
+		t.Fatalf("clean flush error = %v", err)
+	}
+	if err := clean.WriteError(); err != nil {
+		t.Fatalf("WriteError = %v, want nil after a successful write", err)
+	}
+}
+
 // TestWriteReceiptUnwritablePath checks an --output-file that cannot be
 // written produces an actionable error.
 func TestWriteReceiptUnwritablePath(t *testing.T) {
