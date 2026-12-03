@@ -131,8 +131,16 @@ func TestNewCreateCommand(t *testing.T) {
 		t.Errorf("expected channel-group to default to stable, got %q", channelGroupFlag.DefValue)
 	}
 
+	dryRunFlag := cmd.Flag("dry-run")
+	if dryRunFlag == nil {
+		t.Fatal("expected dry-run flag to be defined")
+	}
+	if dryRunFlag.DefValue != "false" {
+		t.Errorf("expected dry-run to default to false, got %q", dryRunFlag.DefValue)
+	}
+
 	// The legacy embedded-bindings flow is gone from the CLI.
-	for _, removed := range []string{"oidc-jwks-file", "enable-ingress", "dry-run"} {
+	for _, removed := range []string{"oidc-jwks-file", "enable-ingress"} {
 		if cmd.Flag(removed) != nil {
 			t.Errorf("expected %s flag to be removed", removed)
 		}

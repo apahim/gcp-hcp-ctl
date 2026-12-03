@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"os"
 
 	"github.com/go-logr/logr"
 	gcpservices "github.com/openshift-online/gcp-hcp-ctl/pkg/gcp/services"
+	"github.com/openshift-online/gcp-hcp-ctl/pkg/output"
 	"github.com/spf13/cobra"
 )
 
@@ -40,6 +42,7 @@ type CreateOutput struct {
 }
 
 func NewCreateCommand() *cobra.Command {
+	var dryRun bool
 	opts := &CreateOptions{
 		VPCCidr: DefaultSubnetCIDR,
 	}
@@ -75,12 +78,16 @@ All operations are idempotent and safe to run multiple times.`,
 			return opts.ValidateInputs()
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if dryRun {
+				return opts.printDryRun(cmd.OutOrStdout())
+			}
 			logger := logr.FromSlogHandler(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 			return opts.Run(cmd.Context(), logger)
 		},
 	}
 
 	cmd.Flags().StringVar(&opts.VPCCidr, "vpc-cidr", opts.VPCCidr, "CIDR block for the subnet")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Preview planned infrastructure without creating resources")
 	cmd.Flags().StringVar(&opts.OutputFile, "output-file", "", "Path to output JSON file with resource details (default: stdout)")
 
 	return cmd
@@ -203,4 +210,26 @@ func (o *CreateOptions) writeOutput(result *CreateOutput, logger logr.Logger) er
 		return fmt.Errorf("failed to write result: %w", err)
 	}
 	return nil
+}
+
+// printDryRun previews names and configuration without constructing a GCP client.
+func (o *CreateOptions) printDryRun(w io.Writer) error {
+	cidr := o.VPCCidr
+	if cidr == "" {
+		cidr = DefaultSubnetCIDR
+	}
+	manager := &Manager{infraID: o.InfraID}
+	plan := map[string]string{
+		"projectId":  o.ProjectID,
+		"region":     o.Region,
+		"network":    manager.formatNetworkName(),
+		"subnet":     manager.formatSubnetName(),
+		"subnetCIDR": cidr,
+		"router":     manager.formatRouterName(),
+		"nat":        manager.formatNATName(),
+	}
+	if _, err := fmt.Fprintln(w, "Dry run — planned network infrastructure (not provisioned):"); err != nil {
+		return err
+	}
+	return output.PrintJSON(w, plan)
 }

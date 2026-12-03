@@ -1,9 +1,11 @@
 package cluster
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/openshift-online/gcp-hcp-ctl/pkg/discovery"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/infra/iam"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/infra/iam/plan"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/infra/network"
@@ -754,5 +757,55 @@ func TestNewCreateCmdEnableIngressFlag(t *testing.T) {
 	}
 	if flag.DefValue != "false" {
 		t.Errorf("expected enable-ingress to default to false, got %q", flag.DefValue)
+	}
+}
+
+func TestCreateDryRunWithoutGoogleCredentials(t *testing.T) {
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", filepath.Join(t.TempDir(), "no-credentials.json"))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || !strings.Contains(r.URL.Path, "/versions/") {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			http.Error(w, "unexpected request", 500)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"apiVersion":"gcp.managed.openshift.io/v1","kind":"Version","metadata":{"name":"5.0.0"},"spec":{"channelGroups":["stable"]}}`))
+	}))
+	defer server.Close()
+	client, err := platformapi.NewClientForTest(server.URL, "my-project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	iamFile, networkFile := filepath.Join(dir, "iam.json"), filepath.Join(dir, "network.json")
+	data, err := json.Marshal(validIAMReceipt())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(iamFile, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(networkFile, []byte(`{"projectId":"my-project","region":"us-east1","networkName":"my-vpc","subnetName":"my-subnet"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := newCreateCmd()
+	cmd.Flags().String("project", "my-project", "")
+	cmd.Flags().String("region", "us-east1", "")
+	ctx := context.WithValue(t.Context(), clientKey, client)
+	cmd.SetContext(context.WithValue(ctx, regionInfoKey, discovery.RegionInfo{OIDCIssuer: "https://oidc.example.test"}))
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs([]string{"test-cluster", "--iam-config-file", iamFile, "--network-config-file", networkFile, "--version", "5.0.0", "--dry-run"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	_, body, ok := strings.Cut(out.String(), "\n")
+	if !ok || !strings.Contains(out.String(), "would POST") {
+		t.Fatalf("missing preview: %s", out.String())
+	}
+	var cluster gcpv1.Cluster
+	if err := json.Unmarshal([]byte(body), &cluster); err != nil || cluster.Name != "test-cluster" {
+		t.Fatalf("invalid preview: %s %v", body, err)
 	}
 }

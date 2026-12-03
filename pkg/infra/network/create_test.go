@@ -1,7 +1,9 @@
 package network
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -249,4 +251,72 @@ func TestNewCreateCommand(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestCreateDryRun(t *testing.T) {
+	for _, tc := range []struct {
+		name, cidr              string
+		existingOutput, invalid bool
+	}{
+		{name: "default network preview"},
+		{name: "custom subnet and existing output", cidr: "10.20.0.0/24", existingOutput: true},
+		{name: "invalid subnet is still rejected", cidr: "invalid", invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", filepath.Join(dir, "no-credentials.json"))
+			path := filepath.Join(dir, "network.json")
+			if tc.existingOutput {
+				if err := os.WriteFile(path, []byte("keep existing output"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cmd := NewCreateCommand()
+			cmd.Flags().String("project", "my-project", "")
+			cmd.Flags().String("region", "us-east1", "")
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			cmd.SetErr(io.Discard)
+			args := []string{"preview", "--dry-run", "--output-file", path}
+			if tc.cidr != "" {
+				args = append(args, "--vpc-cidr", tc.cidr)
+			}
+			cmd.SetArgs(args)
+			err := cmd.Execute()
+			if tc.invalid {
+				if err == nil || out.Len() != 0 {
+					t.Fatalf("invalid dry run: output=%q error=%v", out.String(), err)
+				}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				header, body, ok := strings.Cut(out.String(), "\n")
+				if !ok || !strings.Contains(header, "not provisioned") {
+					t.Fatalf("missing preview label: %s", out.String())
+				}
+				var plan map[string]string
+				if err := json.Unmarshal([]byte(body), &plan); err != nil {
+					t.Fatal(err)
+				}
+				wantCIDR := tc.cidr
+				if wantCIDR == "" {
+					wantCIDR = DefaultSubnetCIDR
+				}
+				for key, want := range map[string]string{"projectId": "my-project", "region": "us-east1", "network": "preview-network", "subnet": "preview-subnet", "subnetCIDR": wantCIDR, "router": "preview-router", "nat": "preview-nat"} {
+					if plan[key] != want {
+						t.Errorf("%s = %q, want %q", key, plan[key], want)
+					}
+				}
+			}
+			data, err := os.ReadFile(path)
+			if tc.existingOutput {
+				if err != nil || string(data) != "keep existing output" {
+					t.Fatalf("dry run overwrote output: %q %v", data, err)
+				}
+			} else if !os.IsNotExist(err) {
+				t.Fatalf("dry run created an output file: %q %v", data, err)
+			}
+		})
+	}
 }

@@ -1,15 +1,23 @@
 package iam
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 
+	"github.com/go-logr/logr"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/config"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/discovery"
+	"github.com/openshift-online/gcp-hcp-ctl/pkg/platformapi"
 	"github.com/spf13/cobra"
+	"sigs.k8s.io/yaml"
 )
 
 func TestValidateInputs(t *testing.T) {
@@ -291,4 +299,166 @@ func TestNewCreateCommandIDSources(t *testing.T) {
 			t.Fatalf("error = %v, want flag gates to pass and discovery to run", err)
 		}
 	})
+}
+
+func TestCreateDryRun(t *testing.T) {
+	for _, tc := range []struct {
+		name, format            string
+		blocked, existingOutput bool
+	}{
+		{name: "text ready", format: "text"},
+		{name: "text blocked preserves receipt", format: "text", blocked: true, existingOutput: true},
+		{name: "JSON ready preserves receipt", format: "json", existingOutput: true},
+		{name: "JSON blocked", format: "json", blocked: true},
+		{name: "YAML ready", format: "yaml"},
+		{name: "YAML blocked preserves receipt", format: "yaml", blocked: true, existingOutput: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, _ := previewCatalog(t, false)
+			client, err := platformapi.NewClientForTest(server.URL, "test-project")
+			if err != nil {
+				t.Fatal(err)
+			}
+			cloud := newFakeApplyCloud(t)
+			services := fakeServiceChecker{}
+			if tc.blocked {
+				services.err = errors.New("required service is disabled")
+			}
+			path := filepath.Join(t.TempDir(), "iam.json")
+			if tc.existingOutput {
+				if err := os.WriteFile(path, []byte("keep existing receipt"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			inputs := previewInputs()
+			opts := &CreateOptions{
+				ProjectID: inputs.ProjectID, InfraID: inputs.InfraID,
+				Version: inputs.Version, ChannelGroup: inputs.ChannelGroup,
+				OIDCIssuerURL: inputs.OIDCIssuerURL, OutputFile: path, DryRun: true,
+			}
+			cmd := &cobra.Command{}
+			cmd.SetContext(t.Context())
+			cmd.Flags().StringP("output", "o", tc.format, "")
+			var out, stderr bytes.Buffer
+			cmd.SetOut(&out)
+			cmd.SetErr(&stderr)
+			err = opts.runWithClients(cmd, cloud, services, client.Versions(), client.WIFConfigTemplates(), logr.Discard())
+			if tc.blocked {
+				if err == nil || !strings.Contains(err.Error(), "blocking condition(s)") {
+					t.Fatalf("error = %v, want preflight refusal", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if tc.format == "text" {
+				status := "READY"
+				if tc.blocked {
+					status = "BLOCKED"
+				}
+				if !strings.Contains(out.String(), "Plan fingerprint: sha256:") || !strings.Contains(out.String(), "Preflight: "+status) || !strings.Contains(out.String(), "Nothing has been created yet.") {
+					t.Fatalf("missing plan or preflight findings:\n%s", out.String())
+				}
+			} else {
+				body := out.Bytes()
+				if tc.format == "yaml" {
+					body, err = yaml.YAMLToJSON(body)
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				var preview Preview
+				if err := json.Unmarshal(body, &preview); err != nil {
+					t.Fatalf("invalid preview: %v\n%s", err, body)
+				}
+				if preview.Ready == tc.blocked || preview.Plan == nil || preview.Plan.InfraID != inputs.InfraID || preview.ContractDigest == "" || preview.Fingerprint == "" {
+					t.Fatalf("unexpected preview: %+v", preview)
+				}
+			}
+			if tc.blocked && !strings.Contains(out.String(), services.err.Error()) {
+				t.Fatalf("missing blocking finding:\n%s", out.String())
+			}
+			if stderr.Len() != 0 {
+				t.Fatalf("unexpected stderr: %s", stderr.String())
+			}
+			if len(cloud.createdRoles)+len(cloud.createdAccounts)+len(cloud.createdPools)+len(cloud.createdProviders)+cloud.projectGrantCalls+len(cloud.accountRoleGrants) != 0 {
+				t.Fatal("dry run changed cloud resources")
+			}
+			data, err := os.ReadFile(path)
+			if tc.existingOutput {
+				if err != nil || string(data) != "keep existing receipt" {
+					t.Fatalf("dry run overwrote receipt: %q %v", data, err)
+				}
+			} else if !os.IsNotExist(err) {
+				t.Fatalf("dry run created a receipt: %q %v", data, err)
+			}
+		})
+	}
+}
+
+func TestCreateWithoutDryRun(t *testing.T) {
+	for _, blocked := range []bool{false, true} {
+		name := "ready creates resources"
+		if blocked {
+			name = "blocked writes receipt without creating resources"
+		}
+		t.Run(name, func(t *testing.T) {
+			server, _ := previewCatalog(t, false)
+			client, err := platformapi.NewClientForTest(server.URL, "test-project")
+			if err != nil {
+				t.Fatal(err)
+			}
+			cloud := newFakeApplyCloud(t)
+			services := fakeServiceChecker{}
+			if blocked {
+				services.err = errors.New("required service is disabled")
+			}
+			inputs := previewInputs()
+			opts := &CreateOptions{
+				ProjectID: inputs.ProjectID, InfraID: inputs.InfraID,
+				Version: inputs.Version, ChannelGroup: inputs.ChannelGroup,
+				OIDCIssuerURL: inputs.OIDCIssuerURL, OutputFile: filepath.Join(t.TempDir(), "iam.json"),
+			}
+			cmd := &cobra.Command{}
+			cmd.SetContext(t.Context())
+			cmd.SetOut(io.Discard)
+			cmd.SetErr(io.Discard)
+			err = opts.runWithClients(cmd, cloud, services, client.Versions(), client.WIFConfigTemplates(), logr.Discard())
+			if blocked {
+				if err == nil || !strings.Contains(err.Error(), "blocking condition(s)") {
+					t.Fatalf("error = %v, want preflight refusal", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(opts.OutputFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var receipt Receipt
+			if err := json.Unmarshal(data, &receipt); err != nil {
+				t.Fatal(err)
+			}
+			wantStatus := ReceiptComplete
+			if blocked {
+				wantStatus = ReceiptBlocked
+			}
+			if receipt.Status != wantStatus || (len(cloud.createdRoles) > 0) == blocked {
+				t.Fatalf("status = %s, created roles = %v", receipt.Status, cloud.createdRoles)
+			}
+		})
+	}
+}
+
+func TestCreateDryRunRequiresVersion(t *testing.T) {
+	resolver := &fakeOIDCResolver{err: errors.New("discovery must not run")}
+	cmd := newCreateCommand(&config.Config{}, resolver)
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs([]string{"abc", "--dry-run"})
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "--version is required") {
+		t.Fatalf("error = %v, want missing version", err)
+	}
+	if resolver.calls != 0 {
+		t.Fatalf("unexpected discovery: %d calls", resolver.calls)
+	}
 }

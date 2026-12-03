@@ -41,6 +41,7 @@ type CreateOptions struct {
 	OIDCIssuerURL string
 	Version       string
 	ChannelGroup  string
+	DryRun        bool
 }
 
 // CreateOutput is the receipt's durable project-and-installation identity.
@@ -91,13 +92,19 @@ anything is created. The run converges: existing resources with the planned
 content are adopted, absent ones are created, and re-running after a partial
 failure completes the remainder.
 
+With --dry-run, resolve the contract and run the same read-only planning and
+preflight checks, then print the plan without creating resources or writing a
+receipt. Platform API and Google Cloud read access are still required. Blocking
+findings are printed and cause a non-zero exit. Use -o json or -o yaml for a
+structured preview.
+
 The infra ID names the installation and everything derived from it (roles,
 service accounts, WIF pool and provider, the OIDC issuer path). Pass it
 explicitly, or pass --cluster-name to have a compliant ID generated from the
 cluster name — the generated ID is printed and recorded in the receipt, and
 must be re-used verbatim to re-run a partial create or to destroy later.
 
-A receipt is written on every exit path once the contract is resolved and
+A receipt is written for non-dry-run creation once the contract is resolved and
 the plan is rendered (default: stdout; --output-file to keep it). Failures
 before that point — authentication, discovery, catalog resolution — exit
 without a receipt: the run has not yet decided anything about the project.
@@ -146,6 +153,7 @@ complete receipt may be wired into a cluster.`,
 	cmd.Flags().StringVar(&opts.OIDCIssuerURL, "oidc-issuer-url", "", "OIDC issuer URL for WIF provider (defaults to the discovered OIDC endpoint + /{infra-id})")
 	cmd.Flags().StringVar(&opts.Version, "version", "", "Exact release version whose catalog IAM contract to create (required)")
 	cmd.Flags().StringVar(&opts.ChannelGroup, "channel-group", "stable", "Channel group the release must belong to")
+	cmd.Flags().BoolVar(&opts.DryRun, "dry-run", false, "Show the plan and preflight findings without creating resources or writing a receipt (requires read access)")
 	// --version is deliberately not MarkFlagRequired: cobra's required-flag
 	// error would exit 1, while validateCatalogFlow reports it as a usage
 	// error (exit 2) with the catalog-driven guidance.
@@ -211,10 +219,10 @@ func (o *CreateOptions) ValidateInputs() error {
 
 // runCreate executes the catalog-driven create: resolve the contract, read
 // current cloud state, preflight, then converge the plan onto the project.
-// A receipt is emitted on every exit path — blocked when preflight refused
-// (nothing was created), partial when the run stopped mid-way, complete on
-// success. Interrupts (SIGINT/SIGTERM) flush a partial receipt before
-// exiting, so a well-formed JSON document is always produced.
+// Unless --dry-run is set, a receipt is emitted on every exit path after
+// planning: blocked when preflight refused (nothing was created), partial when
+// the run stopped mid-way, complete on success. Interrupts (SIGINT/SIGTERM)
+// flush a partial receipt before exiting.
 func (o *CreateOptions) runCreate(cmd *cobra.Command, effective *config.Config, resolver oidcResolver, logger logr.Logger) error {
 	ctx := cmd.Context()
 	// The create needs the platform API for catalog resolution. An explicit
@@ -255,7 +263,11 @@ func (o *CreateOptions) runCreate(cmd *cobra.Command, effective *config.Config, 
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(cmd.ErrOrStderr(), "Generated infra ID: %s (re-use this exact ID to re-run a partial create and to destroy; it is recorded in the receipt)\n", o.InfraID)
+		if o.DryRun {
+			fmt.Fprintf(cmd.ErrOrStderr(), "Generated infra ID for dry run: %s\n", o.InfraID)
+		} else {
+			fmt.Fprintf(cmd.ErrOrStderr(), "Generated infra ID: %s (re-use this exact ID to re-run a partial create and to destroy; it is recorded in the receipt)\n", o.InfraID)
+		}
 		if err := o.resolveOIDCIssuerURL(ctx, effective, resolver); err != nil {
 			return err
 		}
@@ -272,6 +284,11 @@ func (o *CreateOptions) runCreate(cmd *cobra.Command, effective *config.Config, 
 	if err != nil {
 		return err
 	}
+	return o.runWithClients(cmd, cloud, servicesClient, platform.Versions(), platform.WIFConfigTemplates(), logger)
+}
+
+func (o *CreateOptions) runWithClients(cmd *cobra.Command, cloud applyClient, services serviceChecker, versions wifconfigtemplate.VersionReader, templates wifconfigtemplate.TemplateReader, logger logr.Logger) error {
+	ctx := cmd.Context()
 	logger.Info("Planning installation IAM", "version", o.Version, "channelGroup", o.ChannelGroup, "infraID", o.InfraID, "projectID", o.ProjectID)
 	preview, err := (&PreviewOptions{
 		ProjectID:     o.ProjectID,
@@ -279,9 +296,23 @@ func (o *CreateOptions) runCreate(cmd *cobra.Command, effective *config.Config, 
 		Version:       o.Version,
 		ChannelGroup:  o.ChannelGroup,
 		OIDCIssuerURL: o.OIDCIssuerURL,
-	}).Run(ctx, cloud, servicesClient, platform.Versions(), platform.WIFConfigTemplates())
+	}).Run(ctx, cloud, services, versions, templates)
 	if err != nil {
 		return err
+	}
+	if o.DryRun {
+		if access.Format(cmd) == output.FormatText {
+			err = renderPreview(cmd.OutOrStdout(), preview)
+		} else {
+			err = access.Structured(cmd, preview)
+		}
+		if err != nil {
+			return err
+		}
+		if !preview.Ready {
+			return fmt.Errorf("preflight found %d blocking condition(s); nothing was created", len(preview.Blocking))
+		}
+		return nil
 	}
 	receipt := newReceipt(preview)
 	// A receipt-write failure is recorded inside the receipt under its

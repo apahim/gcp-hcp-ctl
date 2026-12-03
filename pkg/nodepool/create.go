@@ -3,6 +3,7 @@ package nodepool
 import (
 	"fmt"
 
+	"github.com/openshift-online/gcp-hcp-ctl/pkg/output"
 	gcpv1 "github.com/openshift-online/gecko/platform-api/api/public/v1"
 	"github.com/spf13/cobra"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -19,6 +20,7 @@ type createOptions struct {
 	version      string
 	channelGroup string
 	outputFmt    string
+	dryRun       bool
 }
 
 func newCreateCmd() *cobra.Command {
@@ -28,6 +30,9 @@ func newCreateCmd() *cobra.Command {
 		Use:   "create <nodepool-name>",
 		Short: "Create a nodepool",
 		Long: `Create a nodepool in a cluster via the platform API server.
+
+With --dry-run, print the proposed request without connecting to the platform.
+Text output includes a banner and JSON; -o json or -o yaml emits only the resource.
 
   gcphcpctl nodepool create my-nodepool --cluster my-cluster \
     --zone us-central1-a --subnet my-subnet --version 5.0.0 --replicas 2
@@ -58,6 +63,7 @@ func newCreateCmd() *cobra.Command {
 	cmd.Flags().StringVar(&opts.subnet, "subnet", "", "GCP subnet name")
 	cmd.Flags().StringVar(&opts.version, "version", "", "OCP version (e.g. 5.0.0) (required)")
 	cmd.Flags().StringVar(&opts.channelGroup, "channel-group", "stable", "Channel group: stable, fast, candidate, eus")
+	cmd.Flags().BoolVar(&opts.dryRun, "dry-run", false, "Preview without creating; honors --output")
 	cmd.Flags().StringVarP(&opts.outputFmt, "output", "o", "text", "Output format: text, json, yaml")
 
 	_ = cmd.MarkFlagRequired("cluster")
@@ -70,6 +76,21 @@ func newCreateCmd() *cobra.Command {
 func (o *createOptions) run(cmd *cobra.Command, npName string) error {
 	if err := o.validate(); err != nil {
 		return err
+	}
+
+	if o.dryRun {
+		pool := o.buildNodePool(npName)
+		switch output.ParseFormat(o.outputFmt) {
+		case output.FormatJSON:
+			return output.PrintJSON(cmd.OutOrStdout(), pool)
+		case output.FormatYAML:
+			return output.PrintResourceYAML(cmd.OutOrStdout(), pool)
+		default:
+			if _, err := fmt.Fprintln(cmd.OutOrStdout(), "Dry run — would POST this payload:"); err != nil {
+				return err
+			}
+			return output.PrintJSON(cmd.OutOrStdout(), pool)
+		}
 	}
 
 	client := clientFromCmd(cmd)
