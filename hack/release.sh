@@ -21,7 +21,8 @@ fi
 git fetch upstream --tags
 git switch --detach upstream/main
 
-make test
+# Keep the caller's project setting from overriding test fixture configuration.
+env -u GCPHCPCTL_PROJECT make test
 make lint
 make build "VERSION=$release_tag"
 ./bin/gcphcpctl version

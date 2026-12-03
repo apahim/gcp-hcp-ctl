@@ -687,8 +687,10 @@ CLI (`gh`) installed and signed in:
 Enter the release tag when prompted, for example `v0.0.5`. The script checks out
 the latest `upstream/main`, runs tests, vet, and a local build, then pushes an
 annotated tag and creates a GitHub Release with generated notes. It leaves the
-checkout detached at the release commit. Binary publication through Konflux is
-still being prepared; this script creates the tag and GitHub Release only.
+checkout detached at the release commit. Tests run without an inherited
+`GCPHCPCTL_PROJECT`; your shell setting is preserved. Binary publication through
+Konflux is still being prepared; this script creates the tag and GitHub Release
+only.
 
 ### Prerequisites
 
