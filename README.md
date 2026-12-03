@@ -701,16 +701,27 @@ ARM64 from an existing tag:
 ```
 
 The helper builds the exact tagged source in a temporary directory without
-switching your checkout. It requires Go, Git, tar, zip, and either `shasum` or
-`sha256sum`. It writes four `.tar.gz` archives, two Windows `.zip` archives
-containing `gcphcpctl.exe`, and a SHA256 checksum file under
-`bin/releases/v0.0.5/`. Go is cross-compiling: Linux and Windows executables must
-be tested on their respective operating systems.
+switching your checkout. It requires Go, Git, tar, zip, awk, and either `shasum`
+or `sha256sum`. It ignores inherited Go build flags, workspace overrides, and
+the personal Go environment file, and pins the compiler to the Go version in
+the tagged `go.mod` (Go may download that toolchain). It writes four `.tar.gz`
+archives, two Windows `.zip` archives, and a SHA256 checksum file under
+`bin/releases/v0.0.5/`. Each archive contains only the generated executable
+(`gcphcpctl` or `gcphcpctl.exe`); local CLI configuration and authentication files
+are not copied. Go is cross-compiling: Linux and Windows executables must
+be tested on their respective operating systems. Archives are created in a
+fresh staging directory. The completed output replaces the previous release
+folder only after every build succeeds; previous contents are saved separately
+under `bin/releases/.TAG.previous.*/artifacts/` and are not included in the new
+packages or checksum file.
 
 Attach the files to the existing GitHub Release:
 
 ```bash
-gh release upload v0.0.5 bin/releases/v0.0.5/* \
+gh release upload v0.0.5 \
+  bin/releases/v0.0.5/gcphcpctl_{linux,darwin}_{amd64,arm64}.tar.gz \
+  bin/releases/v0.0.5/gcphcpctl_windows_{amd64,arm64}.zip \
+  bin/releases/v0.0.5/gcphcpctl_v0.0.5_SHA256SUMS \
   --repo openshift-online/gcp-hcp-ctl
 ```
 
