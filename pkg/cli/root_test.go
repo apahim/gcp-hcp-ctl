@@ -508,14 +508,21 @@ func TestLoadConfigUpdatesPersistentOutputFlag(t *testing.T) {
 
 func TestNodePoolDryRunThroughRoot(t *testing.T) {
 	for _, tc := range []struct {
-		name, format, config, wantErr string
-		dryRun                        bool
+		name, format, config, projectEnv, wantErr string
+		dryRun, omitOutputFlag, omitProjectFlag   bool
 	}{
 		{name: "text preview without endpoints", format: "text", dryRun: true},
 		// Any attempted discovery with this environment fails locally, so the
 		// test cannot accidentally make a network request.
 		{name: "JSON preview skips discovery", format: "json", config: "region: us-east1\nenvironment: invalid environment\n", dryRun: true},
 		{name: "YAML preview skips discovery", format: "yaml", config: "region: us-east1\nenvironment: invalid environment\n", dryRun: true},
+		{name: "JSON preview from config", format: "json", config: "output: json\nenvironment: invalid environment\n", dryRun: true, omitOutputFlag: true},
+		{name: "YAML preview from config", format: "yaml", config: "output: yaml\nenvironment: invalid environment\n", dryRun: true, omitOutputFlag: true},
+		{name: "explicit JSON overrides YAML config", format: "json", config: "output: yaml\nenvironment: invalid environment\n", dryRun: true},
+		{name: "explicit text overrides JSON config", format: "text", config: "output: json\nenvironment: invalid environment\n", dryRun: true},
+		{name: "missing project is rejected before discovery", format: "json", config: "environment: invalid environment\n", dryRun: true, omitProjectFlag: true, wantErr: "project is required"},
+		{name: "project from config", format: "json", config: "project: config-project\nenvironment: invalid environment\n", dryRun: true, omitProjectFlag: true},
+		{name: "project from environment", format: "json", projectEnv: "env-project", config: "environment: invalid environment\n", dryRun: true, omitProjectFlag: true},
 		{name: "normal create still resolves endpoints", format: "text", config: "region: us-east1\nenvironment: invalid environment\n", wantErr: "invalid env"},
 		{name: "parent configuration errors are preserved", format: "json", config: "output: [\n", dryRun: true, wantErr: "parsing config"},
 	} {
@@ -523,6 +530,7 @@ func TestNodePoolDryRunThroughRoot(t *testing.T) {
 			for _, name := range []string{"GCPHCPCTL_PROJECT", "GCPHCPCTL_REGION", "GCPHCPCTL_ENVIRONMENT", "GCPHCPCTL_API_ENDPOINT", "GCPHCPCTL_OIDC_ENDPOINT", "GCPHCPCTL_OUTPUT", "GCPHCPCTL_VERBOSITY"} {
 				t.Setenv(name, "")
 			}
+			t.Setenv("GCPHCPCTL_PROJECT", tc.projectEnv)
 			dir := t.TempDir()
 			t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", filepath.Join(dir, "no-credentials.json"))
 			path := filepath.Join(dir, "config.yaml")
@@ -533,7 +541,14 @@ func TestNodePoolDryRunThroughRoot(t *testing.T) {
 			var out, stderr bytes.Buffer
 			root.SetOut(&out)
 			root.SetErr(&stderr)
-			root.SetArgs([]string{"nodepool", "create", "workers", "--project", "my-project", "--config", path, "--cluster", "my-cluster", "--zone", "us-east1-b", "--subnet", "my-subnet", "--version", "5.0.0", "--replicas", "3", "--dry-run=" + fmt.Sprint(tc.dryRun), "--output", tc.format})
+			args := []string{"nodepool", "create", "workers", "--config", path, "--cluster", "my-cluster", "--zone", "us-east1-b", "--subnet", "my-subnet", "--version", "5.0.0", "--replicas", "3", "--dry-run=" + fmt.Sprint(tc.dryRun)}
+			if !tc.omitProjectFlag {
+				args = append(args, "--project", "my-project")
+			}
+			if !tc.omitOutputFlag {
+				args = append(args, "--output", tc.format)
+			}
+			root.SetArgs(args)
 			err := root.Execute()
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) || out.Len() != 0 {
