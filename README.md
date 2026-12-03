@@ -714,6 +714,60 @@ make lint     # Run go vet
 make clean    # Remove build artifacts
 ```
 
+### Create a release
+
+After merging the release changes into `main`, run this from a clean repository
+checkout with `upstream` pointing to `openshift-online/gcp-hcp-ctl` and the GitHub
+CLI (`gh`) installed and signed in:
+
+```bash
+./hack/release.sh
+```
+
+Enter the release tag when prompted, for example `v0.0.5`. The script checks out
+the latest `upstream/main`, runs tests, vet, and a local build, then pushes an
+annotated tag and creates a GitHub Release with generated notes. It leaves the
+checkout detached at the release commit. Tests run without an inherited
+`GCPHCPCTL_PROJECT`; your shell setting is preserved. This script creates the tag
+and GitHub Release. Build and attach the binaries locally with the steps below.
+
+#### Build release downloads locally
+
+From macOS or Linux, build Linux, macOS, and Windows binaries for both AMD64 and
+ARM64 from an existing tag:
+
+```bash
+./hack/release-build.sh v0.0.5
+```
+
+The helper builds the exact tagged source in a temporary directory without
+switching your checkout. It requires Go, Git, tar, zip, awk, and either `shasum`
+or `sha256sum`. It ignores inherited Go build flags, workspace overrides, and
+the personal Go environment file, and pins the compiler to the Go version in
+the tagged `go.mod` (Go may download that toolchain). It writes four `.tar.gz`
+archives, two Windows `.zip` archives, and a SHA256 checksum file under
+`bin/releases/v0.0.5/`. Each archive contains only the generated executable
+(`gcphcpctl` or `gcphcpctl.exe`); local CLI configuration and authentication files
+are not copied. Go is cross-compiling: Linux and Windows executables must
+be tested on their respective operating systems. Archives are created in a
+fresh staging directory. The completed output replaces the previous release
+folder only after every build succeeds; previous contents are saved separately
+under `bin/releases/.TAG.previous.*/artifacts/` and are not included in the new
+packages or checksum file.
+
+Attach the files to the existing GitHub Release:
+
+```bash
+gh release upload v0.0.5 \
+  bin/releases/v0.0.5/gcphcpctl_{linux,mac}_{amd64,arm64}.tar.gz \
+  bin/releases/v0.0.5/gcphcpctl_windows_{amd64,arm64}.zip \
+  bin/releases/v0.0.5/gcphcpctl_v0.0.5_SHA256SUMS \
+  --repo openshift-online/gcp-hcp-ctl
+```
+
+Use the desired release tag in both commands. Building does not create or push
+tags or upload files, and you can keep an existing release and tag.
+
 ### Prerequisites
 
 - Go 1.25+
