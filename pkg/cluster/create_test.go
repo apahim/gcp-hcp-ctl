@@ -778,7 +778,7 @@ func TestCreateDryRunWithoutGoogleCredentials(t *testing.T) {
 	}
 	dir := t.TempDir()
 	iamFile, networkFile := filepath.Join(dir, "iam.json"), filepath.Join(dir, "network.json")
-	data, err := json.Marshal(validIAMOutput())
+	data, err := json.Marshal(validIAMReceipt())
 	if err != nil {
 		t.Fatal(err)
 	}

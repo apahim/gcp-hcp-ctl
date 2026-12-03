@@ -515,23 +515,18 @@ manually before destroying the VPC.
 
 ### Dry-run previews
 
-Add `--dry-run` to `network create`, `iam create`, or `nodepool create` to
+Add `--dry-run` to `network create` or `nodepool create` to
 preview the intended resources without provisioning them:
 
 ```bash
 gcphcpctl network create preview-test --project PROJECT_ID --region us-east1 --dry-run
-gcphcpctl iam create preview-test --project PROJECT_ID \
-  --oidc-issuer-url https://OIDC_HOST/preview-test --dry-run
 gcphcpctl nodepool create workers --project PROJECT_ID --region us-east1 \
   --cluster my-cluster --zone us-east1-b --subnet my-subnet \
   --version 5.0.0 --replicas 2 --dry-run
 ```
 
-Network and IAM previews show planned resource names using the same naming rules
-and account definitions as real creation, including the optional ingress account
-with `--enable-ingress`. They do not construct Google Cloud clients or write
-`--output-file`. IAM still resolves its issuer as usual; an explicit issuer URL
-or JWKS file avoids endpoint discovery for that command.
+Network previews show planned resource names using the same naming rules as real
+creation. They do not construct Google Cloud clients or write `--output-file`.
 
 Node-pool dry runs print the request without resolving platform endpoints,
 loading credentials, or constructing an API client. Default text output includes
