@@ -688,9 +688,34 @@ Enter the release tag when prompted, for example `v0.0.5`. The script checks out
 the latest `upstream/main`, runs tests, vet, and a local build, then pushes an
 annotated tag and creates a GitHub Release with generated notes. It leaves the
 checkout detached at the release commit. Tests run without an inherited
-`GCPHCPCTL_PROJECT`; your shell setting is preserved. Binary publication through
-Konflux is still being prepared; this script creates the tag and GitHub Release
-only.
+`GCPHCPCTL_PROJECT`; your shell setting is preserved. This script creates the tag
+and GitHub Release. Build and attach the binaries locally with the steps below.
+
+#### Build release downloads locally
+
+From macOS or Linux, build Linux, macOS, and Windows binaries for both AMD64 and
+ARM64 from an existing tag:
+
+```bash
+./hack/release-build.sh v0.0.5
+```
+
+The helper builds the exact tagged source in a temporary directory without
+switching your checkout. It requires Go, Git, tar, zip, and either `shasum` or
+`sha256sum`. It writes four `.tar.gz` archives, two Windows `.zip` archives
+containing `gcphcpctl.exe`, and a SHA256 checksum file under
+`bin/releases/v0.0.5/`. Go is cross-compiling: Linux and Windows executables must
+be tested on their respective operating systems.
+
+Attach the files to the existing GitHub Release:
+
+```bash
+gh release upload v0.0.5 bin/releases/v0.0.5/* \
+  --repo openshift-online/gcp-hcp-ctl
+```
+
+Use the desired release tag in both commands. Building does not create or push
+tags or upload files, and you can keep an existing release and tag.
 
 ### Prerequisites
 
