@@ -515,11 +515,13 @@ manually before destroying the VPC.
 
 ### Dry-run previews
 
-Add `--dry-run` to `network create` or `nodepool create` to
+Add `--dry-run` to `network create`, `iam create`, or `nodepool create` to
 preview the intended resources without provisioning them:
 
 ```bash
 gcphcpctl network create preview-test --project PROJECT_ID --region us-east1 --dry-run
+gcphcpctl iam create preview-test --project PROJECT_ID --region us-east1 \
+  --version 5.0.2 --dry-run
 gcphcpctl nodepool create workers --project PROJECT_ID --region us-east1 \
   --cluster my-cluster --zone us-east1-b --subnet my-subnet \
   --version 5.0.0 --replicas 2 --dry-run
@@ -528,6 +530,15 @@ gcphcpctl nodepool create workers --project PROJECT_ID --region us-east1 \
 Network previews show planned resource names using the same naming rules as real
 creation. They do not construct Google Cloud clients or write `--output-file`.
 
+IAM dry runs resolve the release's catalog contract and run the same read-only
+planning and preflight checks as normal creation. They require Platform API and
+Google Cloud read access, and report existing resources, required APIs,
+custom-role quota, and permission support. The command prints the plan and exits
+before creating resources or writing a receipt; `--output-file` is untouched.
+Blocking findings are printed and cause a non-zero exit. Use `--output json` or
+`--output yaml` for a structured preview. With `--cluster-name`, the preview
+generates an infra ID; pass that ID explicitly to creation to use the same names.
+
 Node-pool dry runs print the request without resolving platform endpoints,
 loading credentials, or constructing an API client. Default text output includes
 a banner and JSON; `--output json` or `--output yaml` emits only the resource so
@@ -535,12 +546,12 @@ it can be parsed or redirected to a file. Existing local input and configuration
 validation still applies.
 
 The existing `cluster create --dry-run` is unchanged and still needs IAM/network
-config files and the existing endpoint/version lookups. Dry run is not a live
-readiness or server-admission check.
+config files and the existing endpoint/version lookups. That preview is not a
+live readiness or server-admission check.
 
-Previews do not verify billing, enabled APIs, quotas, permissions, existing
-resource names, or actual capacity. Normal creation retains its existing API
-checks and authentication requirements.
+Network and node-pool previews do not verify billing, enabled APIs, quotas,
+permissions, existing resource names, or actual capacity. Normal creation retains
+its existing API checks and authentication requirements.
 
 ### Operational Debugging (`ops`)
 
