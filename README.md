@@ -674,6 +674,22 @@ make lint     # Run go vet
 make clean    # Remove build artifacts
 ```
 
+### Create a release
+
+After merging the release changes into `main`, run this from a clean repository
+checkout with `upstream` pointing to `openshift-online/gcp-hcp-ctl` and the GitHub
+CLI (`gh`) installed and signed in:
+
+```bash
+./hack/release.sh
+```
+
+Enter the release tag when prompted, for example `v0.0.5`. The script checks out
+the latest `upstream/main`, runs tests, vet, and a local build, then pushes an
+annotated tag and creates a GitHub Release with generated notes. It leaves the
+checkout detached at the release commit. Binary publication through Konflux is
+still being prepared; this script creates the tag and GitHub Release only.
+
 ### Prerequisites
 
 - Go 1.25+
