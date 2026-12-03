@@ -719,7 +719,7 @@ Attach the files to the existing GitHub Release:
 
 ```bash
 gh release upload v0.0.5 \
-  bin/releases/v0.0.5/gcphcpctl_{linux,darwin}_{amd64,arm64}.tar.gz \
+  bin/releases/v0.0.5/gcphcpctl_{linux,mac}_{amd64,arm64}.tar.gz \
   bin/releases/v0.0.5/gcphcpctl_windows_{amd64,arm64}.zip \
   bin/releases/v0.0.5/gcphcpctl_v0.0.5_SHA256SUMS \
   --repo openshift-online/gcp-hcp-ctl

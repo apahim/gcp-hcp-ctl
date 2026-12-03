@@ -37,6 +37,10 @@ ldflags="-X $module/pkg/cli.version=$release_tag -X $module/pkg/cli.commit=$rele
 release_files=()
 
 for target_os in linux darwin windows; do
+    archive_os="$target_os"
+    if [[ "$target_os" == darwin ]]; then
+        archive_os=mac
+    fi
     for target_arch in amd64 arm64; do
         binary=gcphcpctl
         if [[ "$target_os" == windows ]]; then
@@ -54,7 +58,7 @@ for target_os in linux darwin windows; do
                 go build -mod=readonly -trimpath -buildvcs=false -ldflags "$ldflags" \
                 -o "$platform_dir/$binary" ./cmd/gcphcpctl
         )
-        archive="gcphcpctl_${target_os}_${target_arch}"
+        archive="gcphcpctl_${archive_os}_${target_arch}"
         if [[ "$target_os" == windows ]]; then
             archive+=.zip
             zip -q -j -X "$staging_dir/$archive" "$platform_dir/$binary"
