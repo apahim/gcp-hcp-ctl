@@ -127,3 +127,24 @@ func CheckCallerPermissions(ctx context.Context, cloud callerPermissionTester) C
 	}
 	return result
 }
+
+// Remediation returns actionable gcloud commands for granting the missing
+// roles, plus a note about contacting a project administrator.
+func (c *CallerPermissionCheck) Remediation(projectID string) string {
+	var roles []string
+	for _, cat := range c.Categories {
+		if !cat.Passed {
+			roles = append(roles, cat.Role)
+		}
+	}
+	if len(roles) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n  Grant the missing roles to the account that runs gcphcpctl:\n\n")
+	for _, role := range roles {
+		fmt.Fprintf(&b, "    gcloud projects add-iam-policy-binding %s \\\n      --member=user:ACCOUNT_EMAIL --role=%s\n\n", projectID, role)
+	}
+	b.WriteString("  Contact your project administrator to grant these predefined roles\n  or custom roles with equivalent permissions.\n")
+	return b.String()
+}

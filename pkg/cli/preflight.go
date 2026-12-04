@@ -161,7 +161,7 @@ func (o *preflightOptions) run(cmd *cobra.Command, effective *config.Config) err
 		report.CallerPermissions = &callerCheck
 		var callerErr error
 		if len(callerCheck.Blocking) != 0 {
-			callerErr = fmt.Errorf("%s", strings.Join(callerCheck.Blocking, "; "))
+			callerErr = fmt.Errorf("%s\n%s", strings.Join(callerCheck.Blocking, "; "), callerCheck.Remediation(effective.Project))
 		}
 		report.add("Caller IAM permissions", callerErr)
 	}
