@@ -513,6 +513,43 @@ manually before destroying the VPC.
   references. Removing the rule while CPO is still reconciling can leave the
   HostedCluster degraded.
 
+### Preflight checks
+
+Run preflight before creating a cluster, including when you provision the
+infrastructure with Terraform or other tooling:
+
+```bash
+# Check project status, billing and required Google Cloud APIs
+gcphcpctl preflight --project PROJECT_ID
+
+# Also verify existing IAM and network resources
+gcphcpctl preflight --project PROJECT_ID --region us-central1 \
+  --iam-config-file iam.json --network-config-file network.json
+```
+
+The files use the same JSON formats as `cluster create`: IAM configuration must
+include a complete receipt, its pinned catalog contract and rendered plan;
+network configuration identifies the existing VPC and subnet. External tooling
+can supply these formats; running `iam create` or `network create` is not
+required. The project and region must match the supplied infrastructure.
+
+Preflight reuses the cluster-create file validation, IAM verification and IAM
+permission-support checks. It verifies existing roles, service accounts, WIF
+resources and grants against the pinned contract, checks APIs needed by those
+permissions, and verifies that the subnet belongs to the VPC and has Private
+Google Access enabled. It does not assume the CLI's resource names for the
+customer's VPC, subnet, router or NAT.
+
+Checks require Google Cloud read access, plus Platform API read access when
+checking IAM configuration. They never create resources, enable APIs, change
+IAM or billing, or rewrite configuration files. Progress goes to stderr; use
+`--output json` or `--output yaml` for a structured result on stdout. Failed or
+unreadable checks exit nonzero. The command has a two-minute deadline.
+
+This checks project and existing-infrastructure readiness. Worker capacity,
+allocation quotas, routing, NAT and firewall reachability are outside this
+check; a passing result does not reserve capacity or replace server admission.
+
 ### Dry-run previews
 
 Add `--dry-run` to `network create`, `iam create`, or `nodepool create` to

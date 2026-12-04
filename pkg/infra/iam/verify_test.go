@@ -241,6 +241,30 @@ func TestVerifyInSync(t *testing.T) {
 	}
 }
 
+func TestVerifyConfigurationBeforeClusterCreation(t *testing.T) {
+	for _, missingRole := range []bool{false, true} {
+		name := "matching customer-managed IAM"
+		if missingRole {
+			name = "missing role is a failure rather than a creation plan"
+		}
+		t.Run(name, func(t *testing.T) {
+			cluster, templates, rendered := verifyFixture(t)
+			cloud := inSyncCloud(t, rendered)
+			if missingRole {
+				cloud.roles = cloud.roles[1:]
+			}
+			verification, err := (&VerifyOptions{ProjectID: "test-project"}).VerifyConfiguration(
+				t.Context(), cluster, fakeTemplates{templates: templates}, cloud)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if verification.InSync == missingRole {
+				t.Fatalf("inSync = %v, findings = %+v", verification.InSync, verification)
+			}
+		})
+	}
+}
+
 // TestVerifyDrift checks each drift class is reported.
 func TestVerifyDrift(t *testing.T) {
 	tests := []struct {
@@ -742,7 +766,7 @@ func TestReportVerificationStructured(t *testing.T) {
 	out := &strings.Builder{}
 	cmd.SetOut(out)
 	cmd.Flags().StringP("output", "o", "json", "")
-	if err := reportVerification(cmd, verification); err != nil {
+	if err := ReportVerification(cmd, verification); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), `"inSync": true`) {

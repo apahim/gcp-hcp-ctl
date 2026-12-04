@@ -223,6 +223,13 @@ func (o buildPayloadOptions) issuerURL() string {
 	return fmt.Sprintf("%s/%s", strings.TrimRight(o.oidcEndpoint, "/"), o.infraID)
 }
 
+// LoadInfrastructureConfig validates cluster-create files and returns their proposed wiring.
+func LoadInfrastructureConfig(iamConfigFile, networkConfigFile, projectID, region, oidcEndpoint string) (*gcpv1.Cluster, error) {
+	return buildPayloadFromConfigs(iamConfigFile, networkConfigFile, buildPayloadOptions{
+		projectID: projectID, region: region, oidcEndpoint: oidcEndpoint,
+	})
+}
+
 func buildPayloadFromConfigs(iamConfigFile, networkConfigFile string, opts buildPayloadOptions) (*gcpv1.Cluster, error) {
 	iamData, err := os.ReadFile(iamConfigFile)
 	if err != nil {
