@@ -224,9 +224,9 @@ func (o buildPayloadOptions) issuerURL() string {
 }
 
 // LoadInfrastructureConfig validates cluster-create files and returns their proposed wiring.
-func LoadInfrastructureConfig(iamConfigFile, networkConfigFile, projectID, region, oidcEndpoint string) (*gcpv1.Cluster, error) {
+func LoadInfrastructureConfig(iamConfigFile, networkConfigFile, projectID, region, oidcEndpoint string, enableIngress bool) (*gcpv1.Cluster, error) {
 	return buildPayloadFromConfigs(iamConfigFile, networkConfigFile, buildPayloadOptions{
-		projectID: projectID, region: region, oidcEndpoint: oidcEndpoint,
+		projectID: projectID, region: region, oidcEndpoint: oidcEndpoint, enableIngress: enableIngress,
 	})
 }
 

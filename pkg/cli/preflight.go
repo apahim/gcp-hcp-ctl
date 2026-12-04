@@ -27,6 +27,16 @@ import (
 type preflightOptions struct {
 	iamConfigFile     string
 	networkConfigFile string
+	enableIngress     bool
+}
+
+type preflightClientsKey struct{}
+
+type preflightClients struct {
+	project  func(context.Context) error
+	platform *platformapi.Client
+	iam      *gcpiam.Client
+	network  *networking.Client
 }
 
 type preflightCheck struct {
@@ -55,7 +65,8 @@ To check existing IAM and network resources, also pass --iam-config-file and
 --network-config-file in the same formats accepted by cluster create. These
 files can describe infrastructure provisioned by your own tooling. IAM checks
 use the pinned catalog contract and need Platform API read access; the cluster
-does not need to exist. Neither configuration file is changed.
+does not need to exist. Neither configuration file is changed. Pass
+--enable-ingress when the later cluster create will also enable ingress.
 
   gcphcpctl preflight --project PROJECT_ID
   gcphcpctl preflight --project PROJECT_ID --region us-central1 \
@@ -73,6 +84,8 @@ Unreadable checks fail; a successful report is not a capacity reservation.`,
 				err = fmt.Errorf("project is required (set --project, GCPHCPCTL_PROJECT, or project in config)")
 			case (opts.iamConfigFile == "") != (opts.networkConfigFile == ""):
 				err = fmt.Errorf("pass both --iam-config-file and --network-config-file to check existing infrastructure")
+			case opts.enableIngress && opts.iamConfigFile == "":
+				err = fmt.Errorf("--enable-ingress requires --iam-config-file and --network-config-file")
 			case opts.iamConfigFile != "" && effective.Region == "":
 				err = fmt.Errorf("region is required when checking infrastructure (set --region, GCPHCPCTL_REGION, or region in config)")
 			}
@@ -87,14 +100,16 @@ Unreadable checks fail; a successful report is not a capacity reservation.`,
 	}
 	cmd.Flags().StringVar(&opts.iamConfigFile, "iam-config-file", "", "Existing IAM configuration in the cluster-create receipt format")
 	cmd.Flags().StringVar(&opts.networkConfigFile, "network-config-file", "", "Existing network configuration in the cluster-create format")
+	cmd.Flags().BoolVar(&opts.enableIngress, "enable-ingress", false, "Check ingress wiring for cluster creation with --enable-ingress")
 	return cmd
 }
 
 func (o *preflightOptions) run(cmd *cobra.Command, effective *config.Config) error {
 	ctx, cancel := context.WithTimeout(cmd.Context(), 2*time.Minute)
 	defer cancel()
+	clients, _ := ctx.Value(preflightClientsKey{}).(preflightClients)
 	var proposed *gcpv1.Cluster
-	var platform *platformapi.Client
+	platform := clients.platform
 	if o.iamConfigFile != "" {
 		info, err := discovery.NewResolver().Region(ctx, effective)
 		if err != nil {
@@ -106,28 +121,38 @@ func (o *preflightOptions) run(cmd *cobra.Command, effective *config.Config) err
 		if info.PlatformAPIEndpoint == "" {
 			return discovery.EndpointRequiredError(discovery.KindAPI, effective.Environment)
 		}
-		proposed, err = cluster.LoadInfrastructureConfig(o.iamConfigFile, o.networkConfigFile, effective.Project, effective.Region, info.OIDCIssuer)
+		proposed, err = cluster.LoadInfrastructureConfig(o.iamConfigFile, o.networkConfigFile, effective.Project, effective.Region, info.OIDCIssuer, o.enableIngress)
 		if err != nil {
 			return err
 		}
 		if proposed.Spec.Platform.GCP.Region != effective.Region {
 			return fmt.Errorf("network config region %q does not match configured region %q", proposed.Spec.Platform.GCP.Region, effective.Region)
 		}
-		platform, err = platformapi.NewClient(info.PlatformAPIEndpoint, effective.Project, auth.NewTokenSource(auth.PlatformAPIAudience))
+		if platform == nil {
+			platform, err = platformapi.NewClient(info.PlatformAPIEndpoint, effective.Project, auth.NewTokenSource(auth.PlatformAPIAudience))
+			if err != nil {
+				return err
+			}
+		}
+	}
+	checkProject := clients.project
+	if checkProject == nil {
+		serviceClient, err := services.NewClient(ctx, effective.Project)
 		if err != nil {
 			return err
 		}
-	}
-	serviceClient, err := services.NewClient(ctx, effective.Project)
-	if err != nil {
-		return err
+		checkProject = func(ctx context.Context) error { return serviceClient.CheckReadiness(ctx) }
 	}
 	report := &preflightReport{Project: effective.Project, Ready: true}
 	fmt.Fprintln(cmd.ErrOrStderr(), "Checking project status, billing and required APIs...")
-	report.add("Project readiness", serviceClient.CheckReadiness(ctx))
+	report.add("Project readiness", checkProject(ctx))
 	if proposed != nil {
 		fmt.Fprintln(cmd.ErrOrStderr(), "Checking existing IAM resources and grants...")
-		cloud, err := gcpiam.NewClient(ctx, effective.Project)
+		cloud := clients.iam
+		var err error
+		if cloud == nil {
+			cloud, err = gcpiam.NewClient(ctx, effective.Project)
+		}
 		if err == nil {
 			report.IAM, err = (&iam.VerifyOptions{ProjectID: effective.Project, ClusterName: "proposed infrastructure"}).VerifyConfiguration(ctx, proposed, platform.WIFConfigTemplates(), cloud)
 			if err == nil && !report.IAM.InSync {
@@ -150,12 +175,16 @@ func (o *preflightOptions) run(cmd *cobra.Command, effective *config.Config) err
 			report.add("IAM permission support", permissionErr)
 		}
 		fmt.Fprintln(cmd.ErrOrStderr(), "Checking existing VPC and subnet...")
-		networkCloud, err := networking.NewClient(ctx, effective.Project, effective.Region)
-		if err == nil {
-			gcp := proposed.Spec.Platform.GCP
-			err = network.Verify(ctx, networkCloud, gcp.Network, gcp.Subnet)
+		networkCloud := clients.network
+		var networkErr error
+		if networkCloud == nil {
+			networkCloud, networkErr = networking.NewClient(ctx, effective.Project, effective.Region)
 		}
-		report.add("Existing network", err)
+		if networkErr == nil {
+			gcp := proposed.Spec.Platform.GCP
+			networkErr = network.Verify(ctx, networkCloud, gcp.Network, gcp.Subnet)
+		}
+		report.add("Existing network", networkErr)
 	}
 	return report.write(cmd)
 }

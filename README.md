@@ -532,6 +532,8 @@ include a complete receipt, its pinned catalog contract and rendered plan;
 network configuration identifies the existing VPC and subnet. External tooling
 can supply these formats; running `iam create` or `network create` is not
 required. The project and region must match the supplied infrastructure.
+Pass `--enable-ingress` if the subsequent `cluster create` will use that flag,
+so preflight also validates the receipt's ingress service-account wiring.
 
 Preflight reuses the cluster-create file validation, IAM verification and IAM
 permission-support checks. It verifies existing roles, service accounts, WIF

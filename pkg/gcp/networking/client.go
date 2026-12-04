@@ -54,7 +54,7 @@ type Client struct {
 }
 
 // NewClient creates a new networking client using Application Default Credentials.
-func NewClient(ctx context.Context, projectID, region string) (*Client, error) {
+func NewClient(ctx context.Context, projectID, region string, opts ...option.ClientOption) (*Client, error) {
 	if projectID == "" {
 		return nil, fmt.Errorf("projectID is required")
 	}
@@ -62,7 +62,8 @@ func NewClient(ctx context.Context, projectID, region string) (*Client, error) {
 		return nil, fmt.Errorf("region is required")
 	}
 
-	service, err := compute.NewService(ctx, option.WithScopes(compute.CloudPlatformScope))
+	opts = append(opts, option.WithScopes(compute.CloudPlatformScope))
+	service, err := compute.NewService(ctx, opts...)
 	if err != nil {
 		return nil, wrapAuthError("creating networking client", err)
 	}
