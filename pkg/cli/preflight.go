@@ -46,11 +46,12 @@ type preflightCheck struct {
 }
 
 type preflightReport struct {
-	Project     string               `json:"project"`
-	Checks      []preflightCheck     `json:"checks"`
-	IAM         *iam.Verification    `json:"iam,omitempty"`
-	Permissions *iam.PermissionCheck `json:"permissionSupport,omitempty"`
-	Ready       bool                 `json:"ready"`
+	Project           string                    `json:"project"`
+	Checks            []preflightCheck          `json:"checks"`
+	CallerPermissions *iam.CallerPermissionCheck `json:"callerPermissions,omitempty"`
+	IAM               *iam.Verification         `json:"iam,omitempty"`
+	Permissions       *iam.PermissionCheck      `json:"permissionSupport,omitempty"`
+	Ready             bool                      `json:"ready"`
 }
 
 func newPreflightCmd(effective *config.Config) *cobra.Command {
@@ -146,6 +147,24 @@ func (o *preflightOptions) run(cmd *cobra.Command, effective *config.Config) err
 	report := &preflightReport{Project: effective.Project, Ready: true}
 	fmt.Fprintln(cmd.ErrOrStderr(), "Checking project status, billing and required APIs...")
 	report.add("Project readiness", checkProject(ctx))
+	fmt.Fprintln(cmd.ErrOrStderr(), "Checking caller IAM permissions for resource creation...")
+	callerCloud := clients.iam
+	if callerCloud == nil {
+		var err error
+		callerCloud, err = gcpiam.NewClient(ctx, effective.Project)
+		if err != nil {
+			report.add("Caller IAM permissions", err)
+		}
+	}
+	if callerCloud != nil {
+		callerCheck := iam.CheckCallerPermissions(ctx, callerCloud)
+		report.CallerPermissions = &callerCheck
+		var callerErr error
+		if len(callerCheck.Blocking) != 0 {
+			callerErr = fmt.Errorf("%s", strings.Join(callerCheck.Blocking, "; "))
+		}
+		report.add("Caller IAM permissions", callerErr)
+	}
 	if proposed != nil {
 		fmt.Fprintln(cmd.ErrOrStderr(), "Checking existing IAM resources and grants...")
 		cloud := clients.iam

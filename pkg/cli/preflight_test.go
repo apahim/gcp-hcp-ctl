@@ -187,10 +187,20 @@ func preflightFixture(t *testing.T, failIAM bool) (preflightClients, *iam.Receip
 	poolPath := "/v1/projects/test-project/locations/global/workloadIdentityPools/" + rendered.WorkloadIdentityPool
 	responses[poolPath] = &iamv1.WorkloadIdentityPool{State: "ACTIVE"}
 	responses[poolPath+"/providers/"+rendered.WorkloadIdentityProvider.ID] = &iamv1.WorkloadIdentityPoolProvider{State: "ACTIVE", Oidc: &iamv1.Oidc{IssuerUri: rendered.OIDCIssuerURL}}
+	var allCallerPermissions []string
+	for _, cat := range [][]string{
+		{"iam.roles.create", "iam.roles.delete", "iam.roles.get", "iam.roles.list", "iam.roles.undelete", "iam.roles.update"},
+		{"iam.serviceAccounts.create", "iam.serviceAccounts.delete", "iam.serviceAccounts.get", "iam.serviceAccounts.getIamPolicy", "iam.serviceAccounts.list", "iam.serviceAccounts.setIamPolicy"},
+		{"iam.workloadIdentityPoolProviders.create", "iam.workloadIdentityPoolProviders.delete", "iam.workloadIdentityPoolProviders.get", "iam.workloadIdentityPoolProviders.list", "iam.workloadIdentityPools.create", "iam.workloadIdentityPools.delete", "iam.workloadIdentityPools.get", "iam.workloadIdentityPools.list"},
+		{"resourcemanager.projects.get", "resourcemanager.projects.getIamPolicy", "resourcemanager.projects.setIamPolicy"},
+	} {
+		allCallerPermissions = append(allCallerPermissions, cat...)
+	}
+	responses["/v1/projects/test-project:testIamPermissions"] = map[string]any{"permissions": allCallerPermissions}
 	networkRead := &atomic.Bool{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, readPolicy := policies[r.URL.Path]
-		readOnlyPost := r.Method == http.MethodPost && (readPolicy || r.URL.Path == "/v1/projects/test-project:getIamPolicy" || r.URL.Path == "/v1/permissions:queryTestablePermissions")
+		readOnlyPost := r.Method == http.MethodPost && (readPolicy || r.URL.Path == "/v1/projects/test-project:getIamPolicy" || r.URL.Path == "/v1/permissions:queryTestablePermissions" || r.URL.Path == "/v1/projects/test-project:testIamPermissions")
 		if r.Method != http.MethodGet && !readOnlyPost {
 			t.Errorf("unexpected write: %s %s", r.Method, r.URL.Path)
 			http.Error(w, "write refused", http.StatusMethodNotAllowed)

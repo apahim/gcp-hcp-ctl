@@ -99,6 +99,19 @@ func (c *Client) SetProjectIAMPolicy(ctx context.Context, policy *cloudresourcem
 	return nil
 }
 
+// TestCallerPermissions checks which of the requested permissions the caller
+// holds on the configured project. It returns only the permissions the caller
+// has; missing permissions are those in the input but not in the output.
+func (c *Client) TestCallerPermissions(ctx context.Context, permissions []string) ([]string, error) {
+	resp, err := c.crmService.Projects.TestIamPermissions(c.ProjectID, &cloudresourcemanager.TestIamPermissionsRequest{
+		Permissions: permissions,
+	}).Context(ctx).Do()
+	if err != nil {
+		return nil, wrapAuthError("testing caller IAM permissions", err)
+	}
+	return resp.Permissions, nil
+}
+
 // ============================================================================
 // Workload Identity Pools
 // ============================================================================
