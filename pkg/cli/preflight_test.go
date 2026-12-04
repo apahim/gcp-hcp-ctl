@@ -193,7 +193,7 @@ func preflightFixture(t *testing.T, failIAM bool) (preflightClients, *iam.Receip
 		readOnlyPost := r.Method == http.MethodPost && (readPolicy || r.URL.Path == "/v1/projects/test-project:getIamPolicy" || r.URL.Path == "/v1/permissions:queryTestablePermissions")
 		if r.Method != http.MethodGet && !readOnlyPost {
 			t.Errorf("unexpected write: %s %s", r.Method, r.URL.Path)
-			http.Error(w, "write refused", 405)
+			http.Error(w, "write refused", http.StatusMethodNotAllowed)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
