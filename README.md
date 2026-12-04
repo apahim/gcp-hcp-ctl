@@ -717,7 +717,7 @@ For an environment without a discovery manifest, supply the endpoints explicitly
 ```
 cmd/gcphcpctl/        Entry point for the gcphcpctl binary
 pkg/
-├── cli/              Root command, version, completion
+├── cli/              Root command, preflight, version, completion
 ├── cluster/          Cluster lifecycle commands (create, get, list, delete, login)
 ├── nodepool/         Nodepool commands (create, get, list, scale, upgrade, delete)
 ├── auth/             Authentication and token management
