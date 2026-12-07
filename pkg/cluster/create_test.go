@@ -19,28 +19,141 @@ import (
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/infra/network"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/platformapi"
 	gcpv1 "github.com/openshift-online/gecko/platform-api/api/public/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/runtime/schema"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 type fakeVersionClient struct {
-	version *gcpv1.Version
-	err     error
+	versions *gcpv1.VersionList
+	err      error
 }
 
 func (f *fakeVersionClient) Get(context.Context, string) (*gcpv1.Version, error) {
-	return f.version, f.err
+	return nil, errors.New("unexpected exact-version lookup")
 }
 
 func (f *fakeVersionClient) List(context.Context) (*gcpv1.VersionList, error) {
-	return nil, nil
+	return f.versions, f.err
+}
+
+func TestValidateMinorVersion(t *testing.T) {
+	for _, tt := range []struct {
+		name, version, group string
+		versions             *gcpv1.VersionList
+		err                  error
+		wantErr              string
+	}{
+		{name: "published minor", version: "5.0", group: "stable", versions: &gcpv1.VersionList{Items: []gcpv1.Version{{ObjectMeta: metav1.ObjectMeta{Name: "5.0.14"}, Spec: gcpv1.VersionSpec{ChannelGroups: []string{"stable"}}}}}},
+		{name: "candidate minor", version: "5.1", group: "candidate", versions: &gcpv1.VersionList{Items: []gcpv1.Version{{ObjectMeta: metav1.ObjectMeta{Name: "5.1.0-ec.3"}, Spec: gcpv1.VersionSpec{ChannelGroups: []string{"candidate"}}}}}},
+		{name: "wrong channel", version: "5.0", group: "stable", versions: &gcpv1.VersionList{Items: []gcpv1.Version{{ObjectMeta: metav1.ObjectMeta{Name: "5.0.14"}, Spec: gcpv1.VersionSpec{ChannelGroups: []string{"fast"}}}}}, wantErr: "not available"},
+		{name: "wrong minor", version: "5.0", group: "stable", versions: &gcpv1.VersionList{Items: []gcpv1.Version{{ObjectMeta: metav1.ObjectMeta{Name: "5.1.14"}, Spec: gcpv1.VersionSpec{ChannelGroups: []string{"stable"}}}}}, wantErr: "not supported"},
+		{name: "empty catalog", version: "5.0", group: "stable", versions: &gcpv1.VersionList{}, wantErr: "not supported"},
+		{name: "catalog unavailable", version: "5.0", group: "stable", err: errors.New("API unavailable"), wantErr: "API unavailable"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateVersion(t.Context(), &fakeVersionClient{versions: tt.versions, err: tt.err}, tt.version, tt.group)
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("error=%v, want %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestCreateVersionPolicy(t *testing.T) {
+	for _, tt := range []struct {
+		name, environment, version string
+		reject                     bool
+	}{
+		{name: "production minor", environment: "production", version: "5.0"},
+		{name: "default rejects patch", version: "5.0.14", reject: true},
+		{name: "production rejects patch", environment: "production", version: "5.0.14", reject: true},
+		{name: "production rejects prerelease", environment: "prod", version: "5.1.0-ec.3", reject: true},
+		{name: "production alias rejects patch", environment: " PRD ", version: "5.0.14", reject: true},
+		{name: "production rejects malformed minor", environment: "production", version: "05.0", reject: true},
+		{name: "development patch", environment: "dev", version: "5.0.14"},
+		{name: "integration prerelease", environment: "integration", version: "5.1.0-ec.3"},
+		{name: "CI prerelease", environment: "run.platform-ci", version: "5.1.0-ec.3"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			iamData, err := json.Marshal(validIAMReceipt())
+			if err != nil {
+				t.Fatal(err)
+			}
+			iamPath := filepath.Join(dir, "iam.json")
+			if err := os.WriteFile(iamPath, iamData, 0600); err != nil {
+				t.Fatal(err)
+			}
+			netPath := filepath.Join(dir, "network.json")
+			if err := os.WriteFile(netPath, []byte(`{"networkName":"my-vpc","subnetName":"my-subnet"}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			posts, reads := 0, 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.Method == http.MethodPost {
+					posts++
+					var cluster gcpv1.Cluster
+					if err := json.NewDecoder(r.Body).Decode(&cluster); err != nil {
+						t.Error(err)
+						return
+					}
+					if cluster.Spec.Release.Version != tt.version {
+						t.Errorf("submitted version=%q, want %q", cluster.Spec.Release.Version, tt.version)
+					}
+					if err := json.NewEncoder(w).Encode(&cluster); err != nil {
+						t.Error(err)
+					}
+					return
+				}
+				reads++
+				var writeErr error
+				if strings.HasSuffix(r.URL.Path, "/versions") {
+					_, writeErr = w.Write([]byte(`{"apiVersion":"gcp.managed.openshift.io/v1","kind":"VersionList","items":[{"metadata":{"name":"5.0.14"},"spec":{"channelGroups":["stable"]}},{"metadata":{"name":"5.1.0-ec.3"},"spec":{"channelGroups":["stable"]}}]}`))
+				} else {
+					_, writeErr = w.Write([]byte(`{"apiVersion":"gcp.managed.openshift.io/v1","kind":"Version","spec":{"channelGroups":["stable"]}}`))
+				}
+				if writeErr != nil {
+					t.Error(writeErr)
+				}
+			}))
+			defer server.Close()
+			client, err := platformapi.NewClientForTest(server.URL, "my-project")
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := newCreateCmd()
+			cmd.Flags().String("environment", tt.environment, "")
+			cmd.Flags().String("project", "my-project", "")
+			cmd.Flags().String("region", "us-central1", "")
+			ctx := context.WithValue(t.Context(), clientKey, client)
+			ctx = context.WithValue(ctx, regionInfoKey, discovery.RegionInfo{OIDCIssuer: "https://oidc.example.com"})
+			cmd.SetContext(ctx)
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			cmd.SetErr(&out)
+			cmd.SetArgs([]string{"test-cluster", "--version", tt.version, "--iam-config-file", iamPath, "--network-config-file", netPath})
+			err = cmd.Execute()
+			if tt.reject {
+				if err == nil || !strings.Contains(err.Error(), "must be major.minor") || reads != 0 || posts != 0 {
+					t.Fatalf("error=%v, reads=%d, posts=%d", err, reads, posts)
+				}
+			} else if err != nil || posts != 1 {
+				t.Fatalf("error=%v, posts=%d", err, posts)
+			}
+		})
+	}
 }
 
 func TestValidateVersion(t *testing.T) {
 	t.Run("When version belongs to the channel group it should succeed", func(t *testing.T) {
-		versions := &fakeVersionClient{version: &gcpv1.Version{
-			Spec: gcpv1.VersionSpec{ChannelGroups: []string{"fast", "stable"}},
-		}}
+		versions := &fakeVersionClient{versions: &gcpv1.VersionList{Items: []gcpv1.Version{{
+			ObjectMeta: metav1.ObjectMeta{Name: "5.0.13"},
+			Spec:       gcpv1.VersionSpec{ChannelGroups: []string{"fast", "stable"}},
+		}}}}
 
 		if err := validateVersion(context.Background(), versions, "5.0.13", "stable"); err != nil {
 			t.Fatalf("expected no error, got %v", err)
@@ -48,9 +161,10 @@ func TestValidateVersion(t *testing.T) {
 	})
 
 	t.Run("When version does not belong to the channel group it should fail", func(t *testing.T) {
-		versions := &fakeVersionClient{version: &gcpv1.Version{
-			Spec: gcpv1.VersionSpec{ChannelGroups: []string{"candidate", "fast"}},
-		}}
+		versions := &fakeVersionClient{versions: &gcpv1.VersionList{Items: []gcpv1.Version{{
+			ObjectMeta: metav1.ObjectMeta{Name: "5.0.14"},
+			Spec:       gcpv1.VersionSpec{ChannelGroups: []string{"candidate", "fast"}},
+		}}}}
 
 		err := validateVersion(context.Background(), versions, "5.0.14", "stable")
 		if err == nil || !strings.Contains(err.Error(), `not available in channel group "stable"`) {
@@ -59,9 +173,10 @@ func TestValidateVersion(t *testing.T) {
 	})
 
 	t.Run("When channel group is empty it should fail", func(t *testing.T) {
-		versions := &fakeVersionClient{version: &gcpv1.Version{
-			Spec: gcpv1.VersionSpec{ChannelGroups: []string{"fast", "stable"}},
-		}}
+		versions := &fakeVersionClient{versions: &gcpv1.VersionList{Items: []gcpv1.Version{{
+			ObjectMeta: metav1.ObjectMeta{Name: "5.0.13"},
+			Spec:       gcpv1.VersionSpec{ChannelGroups: []string{"fast", "stable"}},
+		}}}}
 
 		err := validateVersion(context.Background(), versions, "5.0.13", "")
 		if err == nil || !strings.Contains(err.Error(), `not available in channel group ""`) {
@@ -70,10 +185,7 @@ func TestValidateVersion(t *testing.T) {
 	})
 
 	t.Run("When version does not exist it should report that it is unsupported", func(t *testing.T) {
-		versions := &fakeVersionClient{err: apierrors.NewNotFound(
-			schema.GroupResource{Group: gcpv1.GroupVersion.Group, Resource: "versions"},
-			"5.0.0",
-		)}
+		versions := &fakeVersionClient{versions: &gcpv1.VersionList{}}
 
 		err := validateVersion(context.Background(), versions, "5.0.0", "stable")
 		if err == nil || err.Error() != `version "5.0.0" is not supported` {
@@ -99,7 +211,7 @@ func TestValidateVersionLiveErrors(t *testing.T) {
 	}{
 		{"unauthorized", http.StatusUnauthorized, `validating version "5.0.0": not authenticated`},
 		{"forbidden", http.StatusForbidden, `validating version "5.0.0": permission denied`},
-		{"not found", http.StatusNotFound, `version "5.0.0" is not supported`},
+		{"catalog not found", http.StatusNotFound, `validating version "5.0.0": not found`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -763,13 +875,13 @@ func TestNewCreateCmdEnableIngressFlag(t *testing.T) {
 func TestCreateDryRunWithoutGoogleCredentials(t *testing.T) {
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", filepath.Join(t.TempDir(), "no-credentials.json"))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || !strings.Contains(r.URL.Path, "/versions/") {
+		if r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, "/versions") {
 			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
 			http.Error(w, "unexpected request", 500)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"apiVersion":"gcp.managed.openshift.io/v1","kind":"Version","metadata":{"name":"5.0.0"},"spec":{"channelGroups":["stable"]}}`))
+		_, _ = w.Write([]byte(`{"apiVersion":"gcp.managed.openshift.io/v1","kind":"VersionList","items":[{"metadata":{"name":"5.0.0"},"spec":{"channelGroups":["stable"]}}]}`))
 	}))
 	defer server.Close()
 	client, err := platformapi.NewClientForTest(server.URL, "my-project")
@@ -796,7 +908,7 @@ func TestCreateDryRunWithoutGoogleCredentials(t *testing.T) {
 	var out bytes.Buffer
 	cmd.SetOut(&out)
 	cmd.SetErr(io.Discard)
-	cmd.SetArgs([]string{"test-cluster", "--iam-config-file", iamFile, "--network-config-file", networkFile, "--version", "5.0.0", "--dry-run"})
+	cmd.SetArgs([]string{"test-cluster", "--iam-config-file", iamFile, "--network-config-file", networkFile, "--version", "5.0", "--dry-run"})
 	if err := cmd.Execute(); err != nil {
 		t.Fatal(err)
 	}
@@ -805,7 +917,7 @@ func TestCreateDryRunWithoutGoogleCredentials(t *testing.T) {
 		t.Fatalf("missing preview: %s", out.String())
 	}
 	var cluster gcpv1.Cluster
-	if err := json.Unmarshal([]byte(body), &cluster); err != nil || cluster.Name != "test-cluster" {
+	if err := json.Unmarshal([]byte(body), &cluster); err != nil || cluster.Name != "test-cluster" || cluster.Spec.Release.Version != "5.0" {
 		t.Fatalf("invalid preview: %s %v", body, err)
 	}
 }

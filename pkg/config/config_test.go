@@ -7,6 +7,28 @@ import (
 	"testing"
 )
 
+func TestIsProductionEnvironment(t *testing.T) {
+	for _, tc := range []struct {
+		environment string
+		want        bool
+	}{
+		{environment: "", want: true},
+		{environment: "production", want: true},
+		{environment: " PROD ", want: true},
+		{environment: "prd", want: true},
+		{environment: "dev"},
+		{environment: "integration"},
+		{environment: "stage"},
+		{environment: "run.platform-ci"},
+	} {
+		t.Run(tc.environment, func(t *testing.T) {
+			if got := IsProductionEnvironment(tc.environment); got != tc.want {
+				t.Errorf("IsProductionEnvironment(%q) = %t, want %t", tc.environment, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestLoad_ValidConfig(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
