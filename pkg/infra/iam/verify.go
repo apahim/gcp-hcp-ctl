@@ -259,7 +259,19 @@ func (o *VerifyOptions) run(ctx context.Context, clusters clusterGetter, templat
 	if err != nil {
 		return nil, err
 	}
+	return o.verifyConfiguration(ctx, cluster, worker, projectNumber, templates, cloud, gate)
+}
 
+// VerifyConfiguration reuses IAM verification before the cluster exists.
+func (o *VerifyOptions) VerifyConfiguration(ctx context.Context, cluster *gcpv1.Cluster, templates wifconfigtemplate.TemplateReader, cloud verifyClient) (*Verification, error) {
+	worker, projectNumber, err := validateInstallation(cluster, o.ProjectID, o.ClusterName)
+	if err != nil {
+		return nil, err
+	}
+	return o.verifyConfiguration(ctx, cluster, worker, projectNumber, templates, cloud, gateOptions{})
+}
+
+func (o *VerifyOptions) verifyConfiguration(ctx context.Context, cluster *gcpv1.Cluster, worker, projectNumber string, templates wifconfigtemplate.TemplateReader, cloud verifyClient, gate gateOptions) (*Verification, error) {
 	// The verified application list: the pins, plus the gate's additional
 	// applications that are not already pinned by name.
 	applications := append([]gcpv1.WIFConfigTemplateReference{}, cluster.Spec.Platform.GCP.IAM.TemplateApplications...)
@@ -330,28 +342,36 @@ func readInstallation(ctx context.Context, clusters clusterGetter, projectID, cl
 	if err != nil {
 		return nil, "", "", fmt.Errorf("reading cluster %s: %w", clusterName, err)
 	}
+	worker, projectNumber, err := validateInstallation(cluster, projectID, clusterName)
+	return cluster, worker, projectNumber, err
+}
+
+func validateInstallation(cluster *gcpv1.Cluster, projectID, clusterName string) (string, string, error) {
+	if cluster == nil {
+		return "", "", fmt.Errorf("cluster %s is missing", clusterName)
+	}
 	gcp := cluster.Spec.Platform.GCP
 	if gcp == nil {
-		return nil, "", "", fmt.Errorf("cluster %s has no GCP platform spec", clusterName)
+		return "", "", fmt.Errorf("cluster %s has no GCP platform spec", clusterName)
 	}
 	if gcp.IAM == nil || len(gcp.IAM.TemplateApplications) == 0 {
-		return nil, "", "", fmt.Errorf("cluster %s has no catalog-driven IAM application; there is nothing to verify — 'iam create' installs a contract and 'cluster create --iam-config-file' records it", clusterName)
+		return "", "", fmt.Errorf("cluster %s has no catalog-driven IAM application; there is nothing to verify — 'iam create' installs a contract and 'cluster create --iam-config-file' records it", clusterName)
 	}
 	if gcp.ProjectID != projectID {
-		return nil, "", "", fmt.Errorf("cluster %s lives in project %s, not %s; use the cluster's project", clusterName, gcp.ProjectID, projectID)
+		return "", "", fmt.Errorf("cluster %s lives in project %s, not %s; use the cluster's project", clusterName, gcp.ProjectID, projectID)
 	}
 	if cluster.Spec.InfraID == "" {
-		return nil, "", "", fmt.Errorf("cluster %s has no infra ID", clusterName)
+		return "", "", fmt.Errorf("cluster %s has no infra ID", clusterName)
 	}
 	if cluster.Spec.IssuerURL == "" {
-		return nil, "", "", fmt.Errorf("cluster %s has no OIDC issuer URL", clusterName)
+		return "", "", fmt.Errorf("cluster %s has no OIDC issuer URL", clusterName)
 	}
 	worker := gcp.IAM.WorkerServiceAccount
 	projectNumber, err := projectNumberOfWorker(worker)
 	if err != nil {
-		return nil, "", "", fmt.Errorf("cluster %s: %w", clusterName, err)
+		return "", "", fmt.Errorf("cluster %s: %w", clusterName, err)
 	}
-	return cluster, worker, projectNumber, nil
+	return worker, projectNumber, nil
 }
 
 // renderPinned re-fetches and verifies each pinned contract and renders it
@@ -923,7 +943,7 @@ func (o *VerifyOptions) runVerify(cmd *cobra.Command, effective *config.Config, 
 	if err != nil {
 		return &exit.Error{Code: 2, Err: err}
 	}
-	if err := reportVerification(cmd, verification); err != nil {
+	if err := ReportVerification(cmd, verification); err != nil {
 		return &exit.Error{Code: 2, Err: err}
 	}
 	return verificationResult(verification)
@@ -938,9 +958,9 @@ func verificationResult(verification *Verification) error {
 	return &exit.Error{Code: 1, Err: fmt.Errorf("verification found %d drift finding(s); missing resources can be converged by re-running 'gcphcpctl iam create %s --version <release>' — diverged resources need manual remediation", verification.DriftCount(), verification.InfraID)}
 }
 
-// reportVerification renders the verification to stdout: the report in text
+// ReportVerification renders the verification to stdout: the report in text
 // mode, the structured document otherwise.
-func reportVerification(cmd *cobra.Command, verification *Verification) error {
+func ReportVerification(cmd *cobra.Command, verification *Verification) error {
 	if access.Format(cmd) != output.FormatText {
 		return access.Structured(cmd, verification)
 	}

@@ -6,7 +6,6 @@ import (
 	"sort"
 	"strconv"
 
-	gcpiam "github.com/openshift-online/gcp-hcp-ctl/pkg/gcp/iam"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/infra/iam/plan"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/wifconfigtemplate"
 	iamv1 "google.golang.org/api/iam/v1"
@@ -348,61 +347,17 @@ func (o *PreviewOptions) checkFederation(ctx context.Context, preview *Preview, 
 	}
 }
 
-// checkPermissions verifies every planned permission is testable on the
-// project and supported in custom roles. Omission of the custom-role support
-// level means SUPPORTED; NOT_SUPPORTED, untestable and disabled-API
-// permissions are refused. TESTING permissions are recorded as warnings, not
-// blockers: the published catalog contract is the deliberate policy that
-// justifies using them, and GCP accepts them in custom roles.
+// checkPermissions applies the shared permission check to a creation plan.
 func (o *PreviewOptions) checkPermissions(ctx context.Context, preview *Preview, cloud previewClient, rendered *plan.Plan) {
-	testable, err := cloud.QueryTestablePermissions(ctx)
-	if err != nil {
-		preview.block(fmt.Sprintf("querying testable permissions: %v", err))
-		return
-	}
-	unique := map[string]bool{}
-	for _, role := range rendered.CustomRoles {
-		for _, name := range role.Permissions {
-			unique[name] = true
-		}
-	}
-	names := make([]string, 0, len(unique))
-	for name := range unique {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		permission, found := testable[name]
-		switch {
-		case !found:
-			preview.block(fmt.Sprintf("permission %s is not testable on this project; it cannot be granted in a custom role", name))
-			preview.Permissions = append(preview.Permissions, PermissionFinding{Name: name, Support: "UNTESTABLE"})
-		case permission.ApiDisabled:
-			preview.block(fmt.Sprintf("permission %s belongs to a disabled Google Cloud API; enable the owning service first", name))
-			preview.Permissions = append(preview.Permissions, PermissionFinding{Name: name, Support: "API-DISABLED"})
-		default:
-			support := string(gcpiam.CustomRoleSupport(permission))
-			switch support {
-			case string(gcpiam.PermissionNotSupported):
-				preview.block(fmt.Sprintf("permission %s is not supported in custom roles", name))
-			case string(gcpiam.PermissionTesting):
-				preview.warn(fmt.Sprintf("permission %s is in TESTING custom-role support (Google may change it); the catalog contract pins it, so the run proceeds", name))
-			case string(gcpiam.PermissionUnknown):
-				preview.block(fmt.Sprintf("permission %s has unknown custom-role support level %q; refusing to grant an unclassifiable permission", name, permission.CustomRolesSupportLevel))
-			}
-			preview.Permissions = append(preview.Permissions, PermissionFinding{Name: name, Support: support})
-		}
-	}
+	result := CheckPermissions(ctx, cloud, rendered.CustomRoles)
+	preview.Permissions = append(preview.Permissions, result.Permissions...)
+	preview.Blocking = append(preview.Blocking, result.Blocking...)
+	preview.Warnings = append(preview.Warnings, result.Warnings...)
 }
 
 // block records one blocking condition.
 func (p *Preview) block(reason string) {
 	p.Blocking = append(p.Blocking, reason)
-}
-
-// warn records one non-blocking condition the operator should see.
-func (p *Preview) warn(reason string) {
-	p.Warnings = append(p.Warnings, reason)
 }
 
 // roleID extracts the short role ID from a full resource name.

@@ -543,7 +543,7 @@ func (o *UpdateOptions) runUpdate(cmd *cobra.Command, effective *config.Config, 
 		if errors.As(err, &drift) {
 			// The refusal report comes first so operators see the findings
 			// even in structured mode.
-			if err := reportVerification(cmd, drift.verification); err != nil {
+			if err := ReportVerification(cmd, drift.verification); err != nil {
 				return &exit.Error{Code: 2, Err: err}
 			}
 			return &exit.Error{Code: 1, Err: drift}

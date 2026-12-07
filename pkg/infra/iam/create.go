@@ -280,6 +280,11 @@ func (o *CreateOptions) runCreate(cmd *cobra.Command, effective *config.Config, 
 	if err != nil {
 		return err
 	}
+	logger.Info("Checking caller IAM permissions")
+	callerCheck := CheckCallerPermissions(ctx, cloud)
+	if len(callerCheck.Blocking) != 0 {
+		return fmt.Errorf("caller lacks required IAM permissions:\n  %s\n%s", strings.Join(callerCheck.Blocking, "\n  "), callerCheck.Remediation(o.ProjectID))
+	}
 	servicesClient, err := gcpservices.NewClient(ctx, o.ProjectID)
 	if err != nil {
 		return err

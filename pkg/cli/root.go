@@ -78,6 +78,7 @@ Configuration priority: CLI flags > environment variables > config file (~/.gcph
 	root.AddCommand(
 		auth.NewAuthCmd(),
 		newConfigCmd(cfg, &configPath),
+		newPreflightCmd(cfg),
 		ops.NewOpsCmd(),
 		iam.NewIAMCmd(cfg),
 		network.NewNetworkCmd(),
