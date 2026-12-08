@@ -197,15 +197,6 @@ func (o *preflightOptions) run(cmd *cobra.Command, effective *config.Config) err
 		if callerErr != nil && len(callerCheck.Categories) == 0 && (callerCheck.Error == nil || callerCheck.Error.Code != 400) {
 			report.Checks[len(report.Checks)-1].Status = "SKIP"
 		}
-		identify := clients.identity
-		if identify == nil {
-			identify = callerCloud.CallerIdentity
-		}
-		var identityErr error
-		report.Identity, identityErr = identify(ctx)
-		if identityErr != nil {
-			report.IdentityWarning = identityErr.Error()
-		}
 	}
 	if proposed != nil {
 		fmt.Fprintln(cmd.ErrOrStderr(), "Checking existing IAM resources and grants...")
@@ -248,6 +239,17 @@ func (o *preflightOptions) run(cmd *cobra.Command, effective *config.Config) err
 	fmt.Fprintln(cmd.ErrOrStderr(), "Checking quota headroom and IAM/DNS usage...")
 	report.checkQuotas(ctx, effective, clients, iamClientErr)
 	report.observeServices()
+	if callerCloud != nil {
+		identify := clients.identity
+		if identify == nil {
+			identify = callerCloud.CallerIdentity
+		}
+		var identityErr error
+		report.Identity, identityErr = identify(ctx)
+		if identityErr != nil {
+			report.IdentityWarning = identityErr.Error()
+		}
+	}
 	return report.write(cmd)
 }
 

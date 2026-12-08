@@ -573,8 +573,9 @@ JSON/YAML also include the individual project, billing and API results under
 
 The caller section shows the ADC account evaluated by IAM, when Google provides
 its email. It uses the same credentials as the IAM client, including service
-account impersonation. An unavailable account lookup is a warning; it does not
-change the permission results or fall back to a different gcloud account.
+account impersonation. Account lookup runs last so it cannot delay required
+checks. An unavailable account lookup is a warning; it does not change the
+permission results or fall back to a different gcloud account.
 Storage API enablement is reported separately as optional and never blocks
 readiness. IAM, Resource Manager and Service Usage availability is reported
 from the checks already performed, without duplicate API calls.
