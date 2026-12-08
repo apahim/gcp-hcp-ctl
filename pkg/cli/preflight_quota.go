@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/config"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/gcp/apierror"
@@ -35,8 +36,18 @@ type quotaSuggestion struct {
 }
 
 func quotaReadFailure(name string, err error) quotaFinding {
-	detail := "We couldn't verify " + name + " - " + err.Error() + ". This doesn't mean there is a problem. Please verify with your GCP administrator that you have permission to view this information and that the relevant API is enabled."
-	return quotaFinding{Name: name, Status: "WARN", Detail: detail, Error: apierror.From(err)}
+	diag := apierror.From(err)
+	errStr := err.Error()
+	fixPart := ""
+	if diag != nil && diag.Fix != "" {
+		// errStr already contains Fix after \n\n    - extract it
+		if strings.HasSuffix(errStr, "\n\n    "+diag.Fix) {
+			errStr = strings.TrimSuffix(errStr, "\n\n    "+diag.Fix)
+		}
+		fixPart = "\n\n    " + diag.Fix
+	}
+	detail := "We couldn't verify " + name + " - " + errStr + "." + fixPart + "\n\nThis doesn't mean there is a problem. Please verify with your GCP administrator that you have permission to view this information and that the relevant API is enabled."
+	return quotaFinding{Name: name, Status: "WARN", Detail: detail, Error: diag}
 }
 
 func quotaMetrics(quotas []*compute.Quota, suggestions []quotaSuggestion) []quotaFinding {

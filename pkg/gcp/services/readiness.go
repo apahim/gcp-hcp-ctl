@@ -93,7 +93,21 @@ func (c *Client) CheckReadinessReport(ctx context.Context, opts ...option.Client
 		report.Project = readinessCheck("Project status", "", apierror.Wrap("cannot verify project status", err))
 		report.Project.Status = "WARN"
 		report.Project.Passed = true
-		report.Project.Detail = "We couldn't verify that project '" + c.projectID + "' is ACTIVE - " + report.Project.Detail + ". This doesn't mean the project is missing or inactive. Please verify with your GCP administrator that the project exists and is ACTIVE, or if you have permission, enable the Cloud Resource Manager API."
+		// Strip Fix from Detail to put gcloud on its own line
+		errDetail := report.Project.Detail
+		if report.Project.Error != nil && report.Project.Error.Fix != "" {
+			errDetail = report.Project.Error.Message
+			if report.Project.Error.Reason == "SERVICE_DISABLED" {
+				errDetail = report.Project.Error.Service + " is disabled for " + report.Project.Error.Consumer + " (HTTP " + fmt.Sprintf("%d", report.Project.Error.Code) + ")"
+			} else if report.Project.Error.Message != "" {
+				errDetail = report.Project.Error.Message + " (HTTP " + fmt.Sprintf("%d", report.Project.Error.Code) + ")"
+			}
+		}
+		fixPart := ""
+		if report.Project.Error != nil && report.Project.Error.Fix != "" {
+			fixPart = "\n\n    " + report.Project.Error.Fix
+		}
+		report.Project.Detail = "We couldn't verify that project '" + c.projectID + "' is ACTIVE - " + errDetail + "." + fixPart + "\n\nThis doesn't mean the project is missing or inactive. Please verify with your GCP administrator that the project exists and is ACTIVE."
 
 	case project.LifecycleState != "ACTIVE":
 		report.Project = readinessCheck("Project status", "", fmt.Errorf("project is not ACTIVE (state %q)", project.LifecycleState))
@@ -110,7 +124,19 @@ func (c *Client) CheckReadinessReport(ctx context.Context, opts ...option.Client
 		report.Billing = readinessCheck("Billing", "", apierror.Wrap("cannot verify project billing", err))
 		report.Billing.Status = "WARN"
 		report.Billing.Passed = true
-		report.Billing.Detail = "We couldn't verify billing for project '" + c.projectID + "' - " + report.Billing.Detail + ". This doesn't mean billing is disabled. Please verify with your billing administrator that billing is enabled for this project."
+		errDetail := report.Billing.Detail
+		if report.Billing.Error != nil {
+			if report.Billing.Error.Reason == "SERVICE_DISABLED" && report.Billing.Error.Service != "" {
+				errDetail = report.Billing.Error.Service + " is disabled for " + report.Billing.Error.Consumer + " (HTTP " + fmt.Sprintf("%d", report.Billing.Error.Code) + ")"
+			} else if report.Billing.Error.Message != "" {
+				errDetail = report.Billing.Error.Message + " (HTTP " + fmt.Sprintf("%d", report.Billing.Error.Code) + ")"
+			}
+		}
+		fixPart := ""
+		if report.Billing.Error != nil && report.Billing.Error.Fix != "" {
+			fixPart = "\n\n    " + report.Billing.Error.Fix
+		}
+		report.Billing.Detail = "We couldn't verify billing for project '" + c.projectID + "' - " + errDetail + "." + fixPart + "\n\nThis doesn't mean billing is disabled. Please verify with your billing administrator that billing is enabled for this project."
 
 	case !info.BillingEnabled:
 		report.Billing = readinessCheck("Billing", "", errors.New("billing is not enabled on the project; ask your billing administrator to enable billing"))

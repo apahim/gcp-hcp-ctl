@@ -236,7 +236,15 @@ func (o *preflightOptions) run(cmd *cobra.Command, effective *config.Config) err
 			}
 		}
 		if err != nil && apierror.From(err) != nil {
-			report.addWarn("Existing IAM", "We couldn't verify existing IAM resources - "+err.Error()+". This doesn't mean they are incorrect or missing. Please verify with your GCP administrator that the IAM resources match the expected configuration and that you have permission to view them.", err)
+			diag := apierror.From(err)
+			errStr := err.Error()
+			if diag != nil && diag.Fix != "" {
+				if strings.HasSuffix(errStr, "\n\n    "+diag.Fix) {
+					errStr = strings.TrimSuffix(errStr, "\n\n    "+diag.Fix)
+				}
+				errStr = errStr + ".\n\n    " + diag.Fix
+			}
+			report.addWarn("Existing IAM", "We couldn't verify existing IAM resources - "+errStr+"\n\nThis doesn't mean they are incorrect or missing. Please verify with your GCP administrator that the IAM resources match the expected configuration and that you have permission to view them.", err)
 		} else {
 			report.add("Existing IAM", err)
 		}
@@ -266,7 +274,15 @@ func (o *preflightOptions) run(cmd *cobra.Command, effective *config.Config) err
 			networkErr = network.Verify(ctx, networkCloud, gcp.Network, gcp.Subnet)
 		}
 		if networkErr != nil && apierror.From(networkErr) != nil {
-			report.addWarn("Existing network", "We couldn't verify the existing VPC and subnet - "+networkErr.Error()+". This doesn't mean they are missing or incorrect. Please verify with your GCP administrator that the network exists and you have permission to view it.", networkErr)
+			diag2 := apierror.From(networkErr)
+			errStr2 := networkErr.Error()
+			if diag2 != nil && diag2.Fix != "" {
+				if strings.HasSuffix(errStr2, "\n\n    "+diag2.Fix) {
+					errStr2 = strings.TrimSuffix(errStr2, "\n\n    "+diag2.Fix)
+				}
+				errStr2 = errStr2 + ".\n\n    " + diag2.Fix
+			}
+			report.addWarn("Existing network", "We couldn't verify the existing VPC and subnet - "+errStr2+"\n\nThis doesn't mean they are missing or incorrect. Please verify with your GCP administrator that the network exists and you have permission to view it.", networkErr)
 		} else {
 			report.add("Existing network", networkErr)
 		}
