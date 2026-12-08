@@ -14,7 +14,7 @@ import (
 //   - NO_COLOR env is set (https://no-color.org)
 //   - TERM=dumb
 //   - output is not a terminal (piped/redirected)
-//   - on Windows, when not attached to a console (isTerminal handles this)
+//   - on Windows, VT processing cannot be enabled
 func ColorEnabled(w io.Writer) bool {
 	if _, ok := os.LookupEnv("NO_COLOR"); ok {
 		return false
@@ -23,7 +23,13 @@ func ColorEnabled(w io.Writer) bool {
 		return false
 	}
 	if f, ok := w.(*os.File); ok {
-		return term.IsTerminal(int(f.Fd()))
+		if !term.IsTerminal(int(f.Fd())) {
+			return false
+		}
+		if !isVTEnabled(f) {
+			return false
+		}
+		return true
 	}
 	// For non-os.File writers (e.g. cobra's buffered output in tests),
 	// check stdout/stderr as proxy. If neither is a terminal, disable.
@@ -99,6 +105,16 @@ func FormatTag(w io.Writer, tag string) string {
 // shouldUseColor is an unexported helper for testing — allows forcing color via env.
 func shouldUseColor(w io.Writer) bool {
 	return ColorEnabled(w)
+}
+
+// isVTEnabled checks if Windows VT processing can be enabled. On non-Windows it is always true.
+func isVTEnabled(f *os.File) bool {
+	// On non-Windows, IsTerminal already verified we are on a terminal that handles ANSI.
+	// On Windows, we need ENABLE_VIRTUAL_TERMINAL_PROCESSING.
+	// x/term's IsTerminal only checks GetConsoleMode succeeds, not that VT is enabled,
+	// so we explicitly try to enable it here and fall back to no-color if it fails.
+	// This uses the same logic as the standard library's internal enable.
+	return enableVT(f)
 }
 
 // WrapDetail wraps long detail text with indentation for readability.

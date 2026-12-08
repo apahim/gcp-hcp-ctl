@@ -27,9 +27,7 @@ func wrapAuthError(action string, err error) error {
 			"    - roles/logging.viewer\n\n"+
 			"  Check current permissions:\n\n    gcloud projects get-iam-policy <project> --flatten='bindings[].members' --filter='bindings.members:<your-email>'", action)
 	case strings.Contains(msg, "Unauthenticated") || strings.Contains(msg, "401"):
-		return fmt.Errorf("%s: authentication failed\n\n"+
-			"    gcloud auth application-default login\n"+
-			"    gcloud auth login", action)
+		return fmt.Errorf("%s: authentication failed\n\n    gcloud auth application-default login", action)
 	default:
 		return fmt.Errorf("%s: %w", action, err)
 	}

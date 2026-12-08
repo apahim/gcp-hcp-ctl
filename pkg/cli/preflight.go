@@ -215,12 +215,11 @@ func (o *preflightOptions) run(cmd *cobra.Command, effective *config.Config) err
 		fmt.Fprintln(cmd.ErrOrStderr(), "Checking caller IAM permissions for resource creation...")
 		callerCheck := iam.CheckCallerPermissions(ctx, callerCloud)
 		report.CallerPermissions = &callerCheck
-		if len(callerCheck.Blocking) != 0 {
+		if len(callerCheck.Warnings) != 0 && len(callerCheck.Categories) == 0 {
+			report.addWarn("Caller IAM permissions", callerCheck.Warnings[0], nil)
+		} else if len(callerCheck.Blocking) != 0 {
 			callerErr := fmt.Errorf("%s\n%s", strings.Join(callerCheck.Blocking, "; "), callerCheck.Remediation(effective.Project))
 			report.add("Caller IAM permissions", callerErr)
-		} else if len(callerCheck.Warnings) != 0 {
-			report.addWarn("Caller IAM permissions", callerCheck.Warnings[0], nil)
-			report.CallerPermissions.Blocking = nil
 		} else {
 			report.add("Caller IAM permissions", nil)
 		}
@@ -265,8 +264,15 @@ func (o *preflightOptions) run(cmd *cobra.Command, effective *config.Config) err
 			gcp := proposed.Spec.Platform.GCP
 			networkErr = network.Verify(ctx, networkCloud, gcp.Network, gcp.Subnet)
 		}
-		if networkErr != nil && apierror.From(networkErr) != nil {
-			report.addWarn("Existing network", "We couldn't verify the existing VPC and subnet - "+networkErr.Error()+"\n\nThis doesn't mean they are missing or incorrect. Please verify with your GCP administrator that the network exists and you have permission to view it.", networkErr)
+		if networkErr != nil {
+			diag := apierror.From(networkErr)
+			if diag != nil && diag.Code == 404 {
+				report.add("Existing network", networkErr)
+			} else if diag != nil {
+				report.addWarn("Existing network", "We couldn't verify the existing VPC and subnet - "+networkErr.Error()+"\n\nThis doesn't mean they are missing or incorrect. Please verify with your GCP administrator that the network exists and you have permission to view it.", networkErr)
+			} else {
+				report.add("Existing network", networkErr)
+			}
 		} else {
 			report.add("Existing network", networkErr)
 		}
@@ -494,6 +500,10 @@ func (r *preflightReport) writeText(cmd *cobra.Command) error {
 						write("%s\n", line)
 					}
 				}
+			}
+		} else if len(r.CallerPermissions.Warnings) > 0 {
+			for _, warning := range r.CallerPermissions.Warnings {
+				statusLine("WARN", warning)
 			}
 		} else {
 			for _, blocking := range r.CallerPermissions.Blocking {

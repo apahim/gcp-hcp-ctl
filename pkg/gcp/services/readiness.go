@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/gcp/apierror"
 	"google.golang.org/api/cloudbilling/v1"
@@ -146,15 +147,22 @@ func (c *Client) CheckReadinessReport(ctx context.Context, opts ...option.Client
 	checks, err := c.checkServices(ctx, append(append([]string{}, RequiredServices...), "storage.googleapis.com"))
 	report.ServiceLookupSucceeded = err == nil
 	if err != nil {
+		diag := apierror.From(err)
+		errStr := err.Error()
+		// err.Error() already contains Fix on its own line with preamble - use it directly
+		// Just ensure we don't add duplicate period
+		if errStr != "" && !strings.HasSuffix(errStr, ".") && diag != nil && diag.Fix == "" {
+			errStr += "."
+		}
 		for _, name := range RequiredServices {
 			check := readinessCheck(name, "", err)
 			check.Status = "WARN"
 			check.Passed = true
-			check.Detail = "We couldn't verify whether '" + name + "' is enabled - Service Usage API unavailable: " + err.Error() + ". This doesn't mean it's disabled. Please verify with your GCP administrator that the required APIs are enabled."
-			check.Error = apierror.From(err)
+			check.Detail = "We couldn't verify whether '" + name + "' is enabled - Service Usage API unavailable: " + errStr + "\n\nThis doesn't mean it's disabled. Please verify with your GCP administrator that the required APIs are enabled."
+			check.Error = diag
 			report.Services = append(report.Services, check)
 		}
-		report.OptionalServices = []ReadinessCheck{{Name: "storage.googleapis.com", Status: "WARN", Passed: true, Detail: "We couldn't verify whether 'storage.googleapis.com' is enabled (optional) - Service Usage API unavailable: " + err.Error() + ". This doesn't mean it's disabled. Please verify with your GCP administrator if you use the internal image registry.", Error: apierror.From(err)}}
+		report.OptionalServices = []ReadinessCheck{{Name: "storage.googleapis.com", Status: "WARN", Passed: true, Detail: "We couldn't verify whether 'storage.googleapis.com' is enabled (optional) - Service Usage API unavailable: " + errStr + "\n\nThis doesn't mean it's disabled. Please verify with your GCP administrator if you use the internal image registry.", Error: diag}}
 	} else {
 		report.Services = checks[:len(RequiredServices)]
 		optional := checks[len(RequiredServices)]

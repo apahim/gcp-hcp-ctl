@@ -83,7 +83,7 @@ func (e *requestError) Error() string {
 	}
 	result := fmt.Sprintf("%s: %s (HTTP %d)", e.action, message, d.Code)
 	if d.Fix != "" {
-		result += "\n\n    " + d.Fix
+		result += "\n\nIf you have permission, you can enable it with:\n\n    " + d.Fix
 	}
 	return result
 }
