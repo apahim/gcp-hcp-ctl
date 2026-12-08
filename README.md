@@ -563,7 +563,7 @@ Checks require Google Cloud read access, plus Platform API read access when
 checking IAM configuration. They never create resources, enable APIs, change
 IAM or billing, or rewrite configuration files. Progress goes to stderr; use
 `--output json` or `--output yaml` for a structured result on stdout. Failed or
-unreadable checks exit nonzero. The command has a two-minute deadline.
+unreadable required checks exit nonzero. The command has a two-minute deadline.
 
 Project status, billing, required APIs and caller IAM permissions run independently.
 The text report lists every existing check and prints a combined command for
@@ -602,8 +602,10 @@ Service-account, workload identity pool and Cloud DNS managed-zone counts are
 usage information, not assertions about their configured quota limits. Pool
 counts include soft-deleted pools. Service-account counts of 90 or more warn
 that the configured quota should be checked before adding component accounts.
-Disabled Compute or DNS APIs skip dependent reads; other unreadable checks
-fail. These checks never change quota or reserve physical worker capacity.
+Disabled Compute or DNS APIs skip dependent reads. Quota and inventory read
+errors produce advisory warnings, including when list permissions are absent;
+they do not change readiness. These checks never change quota or reserve
+physical worker capacity.
 Routing, NAT and firewall reachability remain outside this check, and a
 passing result does not replace server admission.
 

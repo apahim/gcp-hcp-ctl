@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/config"
@@ -22,7 +21,6 @@ type quotaFinding struct {
 	SuggestedFree float64              `json:"suggestedFree,omitempty"`
 	Count         *int                 `json:"count,omitempty"`
 	Error         *apierror.Diagnostic `json:"error,omitempty"`
-	cause         error
 }
 
 type preflightQuotaReport struct {
@@ -37,7 +35,7 @@ type quotaSuggestion struct {
 }
 
 func quotaReadFailure(name string, err error) quotaFinding {
-	return quotaFinding{Name: name, Status: "FAIL", Detail: err.Error(), Error: apierror.From(err), cause: err}
+	return quotaFinding{Name: name, Status: "WARN", Detail: err.Error(), Error: apierror.From(err)}
 }
 
 func quotaMetrics(quotas []*compute.Quota, suggestions []quotaSuggestion) []quotaFinding {
@@ -151,11 +149,4 @@ func (r *preflightReport) checkQuotas(ctx context.Context, effective *config.Con
 			report.Objects = append(report.Objects, quotaFinding{Name: "DNS zones", Status: "OK", Count: &count, Detail: fmt.Sprintf("%d Cloud DNS managed zones in use (one private zone per cluster)", count)})
 		}
 	}
-	var failures []error
-	for _, finding := range append(append([]quotaFinding{}, report.Compute...), report.Objects...) {
-		if finding.cause != nil {
-			failures = append(failures, finding.cause)
-		}
-	}
-	r.add("Quota and usage", errors.Join(failures...))
 }

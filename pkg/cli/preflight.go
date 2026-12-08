@@ -86,8 +86,9 @@ does not need to exist. Neither configuration file is changed. Pass
     --iam-config-file iam.json --network-config-file network.json
 
 This also reports Compute quota headroom and IAM/DNS usage. Pass --region to
-include regional CPU, disk and address quotas. Low headroom produces warnings;
-unreadable required checks exit nonzero. It does not check physical worker capacity, routing,
+include regional CPU, disk and address quotas. Low headroom and unreadable quota
+or usage checks produce warnings. Unreadable required checks exit nonzero.
+It does not check physical worker capacity, routing,
 NAT or firewall reachability, and does not reserve capacity.`,
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
@@ -404,7 +405,7 @@ func (r *preflightReport) writeText(cmd *cobra.Command) error {
 		"Existing network":       "VPC and subnet verified",
 	}
 	for _, check := range r.Checks {
-		if check.Name == "Project readiness" || check.Name == "Caller IAM permissions" || check.Name == "Quota and usage" {
+		if check.Name == "Project readiness" || check.Name == "Caller IAM permissions" {
 			continue
 		}
 		write("\n%s\n", check.Name)
