@@ -10,6 +10,10 @@ fi
 for required in git go tar zip awk; do
     command -v "$required" >/dev/null || { echo "Required command not found: $required" >&2; exit 1; }
 done
+if ! command -v sha256sum >/dev/null && ! command -v shasum >/dev/null; then
+    echo "Required command not found: sha256sum (or shasum)" >&2
+    exit 1
+fi
 
 repo_root=$(git rev-parse --show-toplevel)
 release_commit=$(git rev-parse --verify "refs/tags/${release_tag}^{commit}")
