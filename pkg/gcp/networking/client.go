@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openshift-online/gcp-hcp-ctl/pkg/gcp/apierror"
 	"google.golang.org/api/compute/v1"
 	"google.golang.org/api/googleapi"
 	"google.golang.org/api/option"
@@ -20,6 +21,9 @@ const (
 )
 
 func wrapAuthError(action string, err error) error {
+	if apierror.From(err) != nil {
+		return apierror.Wrap(action, err)
+	}
 	msg := err.Error()
 	switch {
 	case strings.Contains(msg, "could not find default credentials"):
@@ -61,6 +65,19 @@ func NewClient(ctx context.Context, projectID, region string, opts ...option.Cli
 	if region == "" {
 		return nil, fmt.Errorf("region is required")
 	}
+	client, err := NewProjectClient(ctx, projectID, opts...)
+	if err != nil {
+		return nil, err
+	}
+	client.region = region
+	return client, nil
+}
+
+// NewProjectClient supports project-scoped reads without selecting a region.
+func NewProjectClient(ctx context.Context, projectID string, opts ...option.ClientOption) (*Client, error) {
+	if projectID == "" {
+		return nil, fmt.Errorf("projectID is required")
+	}
 
 	opts = append(opts, option.WithScopes(compute.CloudPlatformScope))
 	service, err := compute.NewService(ctx, opts...)
@@ -69,9 +86,24 @@ func NewClient(ctx context.Context, projectID, region string, opts ...option.Cli
 	}
 	return &Client{
 		projectID: projectID,
-		region:    region,
 		service:   service,
 	}, nil
+}
+
+func (c *Client) GetRegionalQuotas(ctx context.Context, region string) ([]*compute.Quota, error) {
+	result, err := c.service.Regions.Get(c.projectID, region).Fields("quotas").Context(ctx).Do()
+	if err != nil {
+		return nil, wrapAuthError("reading regional Compute quotas", err)
+	}
+	return result.Quotas, nil
+}
+
+func (c *Client) GetProjectQuotas(ctx context.Context) ([]*compute.Quota, error) {
+	result, err := c.service.Projects.Get(c.projectID).Fields("quotas").Context(ctx).Do()
+	if err != nil {
+		return nil, wrapAuthError("reading project Compute quotas", err)
+	}
+	return result.Quotas, nil
 }
 
 // ============================================================================

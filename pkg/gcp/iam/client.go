@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openshift-online/gcp-hcp-ctl/pkg/gcp/apierror"
+	"golang.org/x/oauth2/google"
 	"google.golang.org/api/cloudresourcemanager/v1"
 	"google.golang.org/api/iam/v1"
 	"google.golang.org/api/option"
@@ -28,27 +30,32 @@ func wrapAuthError(action string, err error) error {
 	case strings.Contains(msg, "token expired") || strings.Contains(msg, "oauth2: token expired"):
 		return fmt.Errorf("%s: GCP credentials have expired\n\n"+
 			"  Run: gcloud auth application-default login", action)
-	case strings.Contains(msg, "PermissionDenied") || strings.Contains(msg, "permission denied") || strings.Contains(msg, "403"):
-		return fmt.Errorf("%s: permission denied\n\n"+
-			"  %v\n\n"+
-			"  Ensure your account has IAM Admin and Project IAM Admin roles.\n"+
-			"  Verify the IAM API is enabled: gcloud services enable iam.googleapis.com --project <project>", action, err)
 	default:
-		return fmt.Errorf("%s: %w", action, err)
+		return apierror.Wrap(action, err)
 	}
 }
 
 // Client wraps the GCP IAM and Cloud Resource Manager APIs.
 type Client struct {
-	ProjectID  string
-	iamService *iam.Service
-	crmService *cloudresourcemanager.Service
+	ProjectID   string
+	iamService  *iam.Service
+	crmService  *cloudresourcemanager.Service
+	credentials *google.Credentials
 }
 
 // NewClient creates a new IAM client using Application Default Credentials.
 // Options are applied to both backing services; tests inject endpoints and
 // HTTP clients this way.
 func NewClient(ctx context.Context, projectID string, opts ...option.ClientOption) (*Client, error) {
+	var credentials *google.Credentials
+	if len(opts) == 0 {
+		var err error
+		credentials, err = google.FindDefaultCredentials(ctx, iam.CloudPlatformScope)
+		if err != nil {
+			return nil, wrapAuthError("loading GCP credentials", err)
+		}
+		opts = append(opts, option.WithCredentials(credentials))
+	}
 	iamOpts := append([]option.ClientOption{option.WithScopes(iam.CloudPlatformScope)}, opts...)
 	iamService, err := iam.NewService(ctx, iamOpts...)
 	if err != nil {
@@ -60,9 +67,10 @@ func NewClient(ctx context.Context, projectID string, opts ...option.ClientOptio
 		return nil, wrapAuthError("creating Cloud Resource Manager client", err)
 	}
 	return &Client{
-		ProjectID:  projectID,
-		iamService: iamService,
-		crmService: crmService,
+		ProjectID:   projectID,
+		iamService:  iamService,
+		crmService:  crmService,
+		credentials: credentials,
 	}, nil
 }
 

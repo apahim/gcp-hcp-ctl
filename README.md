@@ -565,9 +565,47 @@ IAM or billing, or rewrite configuration files. Progress goes to stderr; use
 `--output json` or `--output yaml` for a structured result on stdout. Failed or
 unreadable checks exit nonzero. The command has a two-minute deadline.
 
-This checks project and existing-infrastructure readiness. Worker capacity,
-allocation quotas, routing, NAT and firewall reachability are outside this
-check; a passing result does not reserve capacity or replace server admission.
+Project status, billing, required APIs and caller IAM permissions run independently.
+The text report lists every existing check and prints a combined command for
+disabled required APIs, so billing failures do not hide API setup requirements.
+JSON/YAML also include the individual project, billing and API results under
+`readiness`.
+
+The caller section shows the ADC account evaluated by IAM, when Google provides
+its email. It uses the same credentials as the IAM client, including service
+account impersonation. An unavailable account lookup is a warning; it does not
+change the permission results or fall back to a different gcloud account.
+Storage API enablement is reported separately as optional and never blocks
+readiness. IAM, Resource Manager and Service Usage availability is reported
+from the checks already performed, without duplicate API calls.
+
+An unverified billing or caller-permission check is labeled WARN or SKIP,
+not reported as a missing grant. Required checks that cannot be completed
+still exit nonzero: INCOMPLETE means readiness could not be established;
+BLOCKED means at least one check failed. Missing optional APIs do not block.
+
+If Google reports an API as disabled, preflight names the API and prints an
+enable command for the consumer project identified by Google. This can differ
+from the target project when ADC uses a quota project. Other 403 responses do
+not establish which role is missing. JSON/YAML output retains the HTTP status
+and structured Google error details for investigation.
+
+Preflight also reports regional N2 CPU, disk and in-use IP quota headroom, plus
+project network, firewall and router quotas. Regional suggestions are 16 N2
+vCPUs, 500 GB of disk and 10 in-use addresses, following the readiness script's
+example worker setup. These are advisory suggestions, not a calculation for a
+requested node pool. Low headroom or an unreported metric produces a warning.
+Pass `--region` to include regional checks; project quota reads still run when
+no region is selected.
+
+Service-account, workload identity pool and Cloud DNS managed-zone counts are
+usage information, not assertions about their configured quota limits. Pool
+counts include soft-deleted pools. Service-account counts of 90 or more warn
+that the configured quota should be checked before adding component accounts.
+Disabled Compute or DNS APIs skip dependent reads; other unreadable checks
+fail. These checks never change quota or reserve physical worker capacity.
+Routing, NAT and firewall reachability remain outside this check, and a
+passing result does not replace server admission.
 
 ### Dry-run previews
 
