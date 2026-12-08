@@ -95,7 +95,7 @@ func (c *Client) CheckRequiredEnabled(ctx context.Context) error {
 		}
 	}
 	if len(disabled) > 0 {
-		return fmt.Errorf("required Google Cloud services are not enabled in project %s: %s\n\n  Run: %s",
+		return fmt.Errorf("required Google Cloud services are not enabled in project %s: %s\n\n    %s",
 			c.projectID, strings.Join(disabled, ", "), enableCommand(c.projectID, disabled))
 	}
 	return nil
@@ -158,7 +158,7 @@ func wrapAuthError(action string, err error) error {
 	switch {
 	case strings.Contains(msg, "could not find default credentials"):
 		return fmt.Errorf("%s: no GCP credentials found\n\n"+
-			"  Run: gcloud auth application-default login\n"+
+			"    gcloud auth application-default login\n"+
 			"  Or set GOOGLE_APPLICATION_CREDENTIALS to a service account key file", action)
 	default:
 		return apierror.Wrap(action, err)

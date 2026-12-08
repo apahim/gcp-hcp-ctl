@@ -333,12 +333,32 @@ func (r *preflightReport) write(cmd *cobra.Command) error {
 }
 
 func (r *preflightReport) writeText(cmd *cobra.Command) error {
+	out := cmd.OutOrStdout()
 	var writeErr error
 	failures := 0
 	warnings, skipped, info := 0, 0, 0
+	useColor := output.ColorEnabled(out)
 	write := func(format string, args ...interface{}) {
 		if writeErr == nil {
-			_, writeErr = fmt.Fprintf(cmd.OutOrStdout(), format, args...)
+			_, writeErr = fmt.Fprintf(out, format, args...)
+		}
+	}
+	colorTag := func(tag string) string {
+		if !useColor {
+			return fmt.Sprintf("%-6s", tag)
+		}
+		padded := fmt.Sprintf("%-6s", tag)
+		switch tag {
+		case "OK", "PASS":
+			return "\033[32m" + padded + "\033[0m"
+		case "WARN":
+			return "\033[33m" + padded + "\033[0m"
+		case "SKIP", "INFO":
+			return "\033[33m" + padded + "\033[0m"
+		case "FAIL":
+			return "\033[31m" + padded + "\033[0m"
+		default:
+			return padded
 		}
 	}
 	statusLine := func(tag, detail string) {
@@ -352,7 +372,36 @@ func (r *preflightReport) writeText(cmd *cobra.Command) error {
 		case "INFO":
 			info++
 		}
-		write("  %-6s %s\n", tag, detail)
+		tagStr := colorTag(tag)
+		// Split detail into first line and rest for visual separation
+		if detail == "" {
+			write("  %s\n", tagStr)
+			return
+		}
+		parts := strings.SplitN(detail, "\n", 2)
+		firstLine := strings.TrimSpace(parts[0])
+		write("  %s %s\n", tagStr, firstLine)
+		if len(parts) > 1 {
+			rest := strings.TrimSpace(parts[1])
+			if rest != "" {
+				for _, line := range strings.Split(rest, "\n") {
+					line = strings.TrimSpace(line)
+					if line == "" {
+						continue
+					}
+					if strings.HasPrefix(line, "gcloud ") {
+						write("\n")
+						write("      %s\n", line)
+					} else {
+						write("         %s\n", line)
+					}
+				}
+			}
+		}
+		// Add breathing room after WARN with multi-line exposition
+		if tag == "WARN" && strings.Contains(detail, "doesn't mean") {
+			write("\n")
+		}
 	}
 	checkLine := func(passed bool, detail string) {
 		tag := "OK"
@@ -361,19 +410,26 @@ func (r *preflightReport) writeText(cmd *cobra.Command) error {
 		}
 		statusLine(tag, detail)
 	}
-	write("Project %s\n", r.Project)
+	section := func(title string) {
+		if useColor {
+			write("\n\033[1m%s\033[0m\n", title)
+		} else {
+			write("\n%s\n", title)
+		}
+	}
+	write("%s\n", output.Header(out, fmt.Sprintf("Project %s", r.Project)))
 	if r.Readiness != nil {
 		for _, check := range []services.ReadinessCheck{r.Readiness.Project, r.Readiness.Billing} {
 			statusLine(check.Status, check.Detail)
 		}
-		write("\nRequired Google Cloud APIs\n")
+		section("Required Google Cloud APIs")
 		for _, check := range r.Readiness.Services {
 			statusLine(check.Status, check.Detail)
 		}
 		if fix := r.Readiness.ServicesFix(); fix != "" {
-			write("\n  Enable all missing APIs with:\n    %s\n", fix)
+			write("\n  Enable all missing APIs with:\n\n    %s\n", fix)
 		}
-		write("\nOptional Google Cloud APIs\n")
+		section("Optional Google Cloud APIs")
 		for _, check := range r.Readiness.OptionalServices {
 			statusLine(check.Status, check.Detail)
 		}
@@ -385,21 +441,22 @@ func (r *preflightReport) writeText(cmd *cobra.Command) error {
 		}
 	}
 	if r.Quotas != nil {
-		write("\nCompute quota headroom")
-		if r.Quotas.Region != "" {
-			write(" (region: %s)", r.Quotas.Region)
-		}
-		write("\n")
+		section(fmt.Sprintf("Compute quota headroom%s", func() string {
+			if r.Quotas.Region != "" {
+				return fmt.Sprintf(" (region: %s)", r.Quotas.Region)
+			}
+			return ""
+		}()))
 		for _, finding := range r.Quotas.Compute {
 			statusLine(finding.Status, finding.Detail)
 		}
-		write("\nIAM and DNS usage\n")
+		section("IAM and DNS usage")
 		for _, finding := range r.Quotas.Objects {
 			statusLine(finding.Status, finding.Detail)
 		}
 	}
 	if r.CallerPermissions != nil {
-		write("\nCaller IAM permissions\n")
+		section("Caller IAM permissions")
 		if r.Identity != nil {
 			detail := r.Identity.Source
 			if r.Identity.Type != "" {
@@ -422,7 +479,22 @@ func (r *preflightReport) writeText(cmd *cobra.Command) error {
 				}
 				checkLine(category.Passed, detail)
 			}
-			write("%s", r.CallerPermissions.Remediation(r.Project))
+			remediation := r.CallerPermissions.Remediation(r.Project)
+			if remediation != "" {
+				// Ensure gcloud commands in remediation are on own lines
+				for _, line := range strings.Split(remediation, "\n") {
+					line = strings.TrimRight(line, " \n")
+					if line == "" {
+						write("\n")
+						continue
+					}
+					if strings.Contains(strings.TrimSpace(line), "gcloud ") {
+						write("  %s\n", strings.TrimSpace(line))
+					} else {
+						write("%s\n", line)
+					}
+				}
+			}
 		} else {
 			for _, blocking := range r.CallerPermissions.Blocking {
 				status := "SKIP"
@@ -435,7 +507,7 @@ func (r *preflightReport) writeText(cmd *cobra.Command) error {
 	} else {
 		for _, check := range r.Checks {
 			if check.Name == "Caller IAM permissions" {
-				write("\nCaller IAM permissions\n")
+				section("Caller IAM permissions")
 				checkLine(check.Passed, check.Detail)
 			}
 		}
@@ -449,7 +521,7 @@ func (r *preflightReport) writeText(cmd *cobra.Command) error {
 		if check.Name == "Project readiness" || check.Name == "Caller IAM permissions" {
 			continue
 		}
-		write("\n%s\n", check.Name)
+		section(check.Name)
 		detail := check.Detail
 		if check.Passed && detail == "" {
 			detail = passedDetails[check.Name]
@@ -470,12 +542,19 @@ func (r *preflightReport) writeText(cmd *cobra.Command) error {
 		}
 	}
 	result := "PASS"
+	resultColor := "\033[32m"
 	if !r.Ready {
+		resultColor = "\033[31m"
 		result = fmt.Sprintf("FAIL (%d failure(s))", failures)
 		if r.Status == "INCOMPLETE" {
 			result = "FAIL (required checks could not be verified)"
 		}
 	}
-	write("\nSummary: %d failure(s), %d warning(s), %d skipped, %d info\nPreflight: %s\n", failures, warnings, skipped, info, result)
+	write("\n")
+	if useColor {
+		write("Summary: %d failure(s), %d warning(s), %d skipped, %d info\nPreflight: %s%s\033[0m\n", failures, warnings, skipped, info, resultColor, result)
+	} else {
+		write("Summary: %d failure(s), %d warning(s), %d skipped, %d info\nPreflight: %s\n", failures, warnings, skipped, info, result)
+	}
 	return writeErr
 }

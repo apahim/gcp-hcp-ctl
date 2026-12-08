@@ -54,7 +54,7 @@ func (r *ReadinessReport) Err() error {
 		} else {
 			detail := check.Detail
 			if check.Fix != "" {
-				detail += "\n  Run: " + check.Fix
+				detail += "\n\n    " + check.Fix
 			}
 			failures = append(failures, errors.New(detail))
 		}

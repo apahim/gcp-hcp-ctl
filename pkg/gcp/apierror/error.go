@@ -83,7 +83,7 @@ func (e *requestError) Error() string {
 	}
 	result := fmt.Sprintf("%s: %s (HTTP %d)", e.action, message, d.Code)
 	if d.Fix != "" {
-		result += "\n  Run: " + d.Fix
+		result += "\n\n    " + d.Fix
 	}
 	return result
 }

@@ -16,20 +16,20 @@ func wrapAuthError(action string, err error) error {
 	switch {
 	case strings.Contains(msg, "could not find default credentials"):
 		return fmt.Errorf("%s: no GCP credentials found\n\n"+
-			"  Run: gcloud auth application-default login\n"+
+			"    gcloud auth application-default login\n"+
 			"  Or set GOOGLE_APPLICATION_CREDENTIALS to a service account key file", action)
 	case strings.Contains(msg, "token expired") || strings.Contains(msg, "oauth2: token expired"):
 		return fmt.Errorf("%s: GCP credentials have expired\n\n"+
-			"  Run: gcloud auth application-default login", action)
+			"    gcloud auth application-default login", action)
 	case strings.Contains(msg, "PermissionDenied") || strings.Contains(msg, "permission denied") || strings.Contains(msg, "403"):
 		return fmt.Errorf("%s: permission denied\n\n"+
 			"  Ensure your account has the required role:\n"+
 			"    - roles/logging.viewer\n\n"+
-			"  Check: gcloud projects get-iam-policy <project> --flatten='bindings[].members' --filter='bindings.members:<your-email>'", action)
+			"  Check current permissions:\n\n    gcloud projects get-iam-policy <project> --flatten='bindings[].members' --filter='bindings.members:<your-email>'", action)
 	case strings.Contains(msg, "Unauthenticated") || strings.Contains(msg, "401"):
 		return fmt.Errorf("%s: authentication failed\n\n"+
-			"  Run: gcloud auth application-default login\n"+
-			"  Or: gcloud auth login", action)
+			"    gcloud auth application-default login\n"+
+			"    gcloud auth login", action)
 	default:
 		return fmt.Errorf("%s: %w", action, err)
 	}

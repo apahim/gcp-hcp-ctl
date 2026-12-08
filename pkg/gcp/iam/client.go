@@ -25,11 +25,11 @@ func wrapAuthError(action string, err error) error {
 	switch {
 	case strings.Contains(msg, "could not find default credentials"):
 		return fmt.Errorf("%s: no GCP credentials found\n\n"+
-			"  Run: gcloud auth application-default login\n"+
+			"    gcloud auth application-default login\n"+
 			"  Or set GOOGLE_APPLICATION_CREDENTIALS to a service account key file", action)
 	case strings.Contains(msg, "token expired") || strings.Contains(msg, "oauth2: token expired"):
 		return fmt.Errorf("%s: GCP credentials have expired\n\n"+
-			"  Run: gcloud auth application-default login", action)
+			"    gcloud auth application-default login", action)
 	default:
 		return apierror.Wrap(action, err)
 	}

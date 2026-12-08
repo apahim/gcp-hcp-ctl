@@ -18,24 +18,24 @@ func wrapAuthError(action string, err error) error {
 	switch {
 	case strings.Contains(msg, "could not find default credentials"):
 		return fmt.Errorf("%s: no GCP credentials found\n\n"+
-			"  Run: gcloud auth application-default login\n"+
+			"    gcloud auth application-default login\n"+
 			"  Or set GOOGLE_APPLICATION_CREDENTIALS to a service account key file", action)
 	case strings.Contains(msg, "token expired") || strings.Contains(msg, "oauth2: token expired"):
 		return fmt.Errorf("%s: GCP credentials have expired\n\n"+
-			"  Run: gcloud auth application-default login", action)
+			"    gcloud auth application-default login", action)
 	case strings.Contains(msg, "PermissionDenied") || strings.Contains(msg, "permission denied") || strings.Contains(msg, "403"):
 		return fmt.Errorf("%s: permission denied\n\n"+
 			"  %v\n\n"+
 			"  Ensure your account is an eligible requester or approver for the PAM entitlement.\n"+
 			"  Check with your administrator that your group is listed in the entitlement configuration.\n"+
-			"  Also verify the PAM API is enabled: gcloud services enable privilegedaccessmanager.googleapis.com --project <project>", action, err)
+			"  Also verify the PAM API is enabled:\n\n    gcloud services enable privilegedaccessmanager.googleapis.com --project <project>", action, err)
 	case strings.Contains(msg, "NotFound") || strings.Contains(msg, "not found"):
 		return fmt.Errorf("%s: resource not found\n\n"+
 			"  Verify the entitlement or grant ID exists:\n"+
 			"    gcphcpctl ops pam list --project <project> --region <region>", action)
 	case strings.Contains(msg, "Unauthenticated") || strings.Contains(msg, "401"):
 		return fmt.Errorf("%s: authentication failed\n\n"+
-			"  Run: gcloud auth application-default login", action)
+			"    gcloud auth application-default login", action)
 	default:
 		return fmt.Errorf("%s: %w", action, err)
 	}
