@@ -20,6 +20,7 @@ make clean    # Remove build artifacts
 ## Project Structure
 
 ```text
+.github/workflows/    # GitHub Actions workflows (release artifact builds)
 cmd/
 ├── gcphcpctl/        # Main CLI entry point
 └── ops/              # Standalone plugin entry point (future extraction)
