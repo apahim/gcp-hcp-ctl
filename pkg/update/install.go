@@ -181,10 +181,21 @@ func replaceExecutable(exe string, binary []byte) error {
 		mode = 0o755
 	}
 	dir := filepath.Dir(exe)
-	newPath := filepath.Join(dir, ".gcphcpctl.update")
-	file, err := os.OpenFile(newPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode)
+	// Stage the new binary in a uniquely named sibling file. The exclusive
+	// create keeps concurrent updates from truncating each other's staging
+	// file, and staying on the executable's filesystem keeps the final
+	// rename atomic.
+	file, err := os.CreateTemp(dir, ".gcphcpctl.update-*")
 	if err != nil {
 		return unwritable(dir, err)
+	}
+	newPath := file.Name()
+	// CreateTemp creates the file 0600; apply the executable's own mode
+	// before the rename so the replaced binary never exists without it.
+	if err := file.Chmod(mode); err != nil {
+		file.Close()
+		os.Remove(newPath)
+		return fmt.Errorf("setting the staged binary's mode: %w", err)
 	}
 	if _, err := file.Write(binary); err != nil {
 		file.Close()

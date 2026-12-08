@@ -38,11 +38,13 @@ func maybeWarnOutdated(cmd *cobra.Command, cfg *config.Config) {
 }
 
 // updateWarningSkipped reports whether the command's own output wins over the
-// outdated warning: the update command reports versions itself, and the
-// completion and help output is consumed verbatim.
+// outdated warning: the update command reports versions itself, the
+// completion and help output is consumed verbatim, and Cobra's hidden
+// __complete request commands (shell tab completion) must never wait on a
+// network check.
 func updateWarningSkipped(cmd *cobra.Command) bool {
 	switch cmd.Name() {
-	case "update", "completion", "help":
+	case "update", "completion", "help", "__complete", "__completeNoDesc":
 		return true
 	}
 	return false

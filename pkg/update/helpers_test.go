@@ -70,11 +70,17 @@ func currentAssetName(t *testing.T) string {
 }
 
 // releaseAssets builds the archive and checksums assets for a release whose
-// archive contains the given binary content.
+// archive contains the given binary content. The archive format follows the
+// host platform's release asset, so the suite also works on Windows.
 func releaseAssets(t *testing.T, binary []byte) map[string][]byte {
 	t.Helper()
-	archive := tarGzBytes(t, binaryName(runtime.GOOS), binary)
 	name := currentAssetName(t)
+	var archive []byte
+	if runtime.GOOS == "windows" {
+		archive = zipBytes(t, binaryName("windows"), binary)
+	} else {
+		archive = tarGzBytes(t, binaryName(runtime.GOOS), binary)
+	}
 	return map[string][]byte{
 		name:                         archive,
 		ChecksumsAssetName("v0.2.0"): []byte(fmt.Sprintf("%s  %s\n", sha256Hex(archive), name)),

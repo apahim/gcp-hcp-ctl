@@ -139,13 +139,14 @@ func IsReleaseBuild(version string) bool {
 
 // hasDescribeMarker detects git-describe pre-release parts: a "dirty" token
 // or a commit-hash identifier, a "g" followed by at least seven lowercase
-// hexadecimal characters.
+// hexadecimal characters. Both can appear inside a hyphen-delimited
+// identifier (git describe appends them, for example "rc.1-dirty").
 func hasDescribeMarker(preRelease string) bool {
 	for _, identifier := range strings.Split(preRelease, ".") {
-		if identifier == "dirty" {
-			return true
-		}
 		for _, part := range strings.Split(identifier, "-") {
+			if part == "dirty" {
+				return true
+			}
 			if len(part) >= 8 && strings.HasPrefix(part, "g") && isLowerHex(part[1:]) {
 				return true
 			}

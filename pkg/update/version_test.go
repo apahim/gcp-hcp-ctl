@@ -110,9 +110,12 @@ func TestIsReleaseBuild(t *testing.T) {
 		{version: "0.2.0"},              // no v prefix: not a release tag
 		{version: "v0.2.0-14-gabc1234"}, // git describe with commits since the tag
 		{version: "v0.2.0-dirty"},       // git describe with uncommitted changes
+		{version: "v0.2.0-rc.1-dirty"},  // dirty suffix inside a prerelease identifier
+		{version: "v0.2.0-rc.1-14-gabc1234-dirty"},
 		{version: "v0.2.0-14-gabc1234-dirty"},
 		{version: "v0.2.0-14.ga1b2c3d4"},          // long unambiguous hash
 		{version: "v0.2.0-14-github", want: true}, // not a hex hash: still a release pre-release
+		{version: "v0.2.0-rc.1-14-github", want: true},
 		{version: " v0.2.0 ", want: true},
 	} {
 		t.Run(tc.version, func(t *testing.T) {

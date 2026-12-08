@@ -43,8 +43,12 @@ func TestInstallReplacesExecutable(t *testing.T) {
 	if info.Mode().Perm()&0o111 == 0 {
 		t.Errorf("replaced binary is not executable: %v", info.Mode().Perm())
 	}
-	if _, err := os.Stat(filepath.Join(dir, ".gcphcpctl.update")); !os.IsNotExist(err) {
-		t.Error("temporary update file left behind")
+	leftovers, err := filepath.Glob(filepath.Join(dir, ".gcphcpctl.update*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(leftovers) != 0 {
+		t.Errorf("temporary update files left behind: %v", leftovers)
 	}
 	if result.ToVersion != "v0.2.0" || result.Executable != exe {
 		t.Errorf("result = %+v", result)

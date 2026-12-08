@@ -261,7 +261,7 @@ func TestUpdateCommandRegistered(t *testing.T) {
 // TestMaybeWarnOutdatedCommandNames pins the commands whose own output wins
 // over the warning.
 func TestMaybeWarnOutdatedCommandNames(t *testing.T) {
-	for _, name := range []string{"update", "completion", "help", "config"} {
+	for _, name := range []string{"update", "completion", "help", "__complete", "__completeNoDesc", "config"} {
 		cmd := &cobra.Command{Use: name}
 		if skipped := updateWarningSkipped(cmd); skipped != (name != "config") {
 			t.Errorf("updateWarningSkipped(%s) = %t", name, skipped)
