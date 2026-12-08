@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -40,7 +41,8 @@ func TestInstallReplacesExecutable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm()&0o111 == 0 {
+	// Go does not report execute bits for regular files on Windows.
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0o111 == 0 {
 		t.Errorf("replaced binary is not executable: %v", info.Mode().Perm())
 	}
 	leftovers, err := filepath.Glob(filepath.Join(dir, ".gcphcpctl.update*"))
@@ -152,6 +154,9 @@ func TestInstallMissingAssets(t *testing.T) {
 }
 
 func TestInstallUnwritableDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows directory attributes do not deny file creation")
+	}
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores directory permissions")
 	}

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -173,6 +174,9 @@ func TestWarnIfOutdatedUsesStaleCacheWhenOffline(t *testing.T) {
 // directory: without a durable backoff the check must skip the network
 // entirely rather than delay every command.
 func TestWarnIfOutdatedSkipsWhenBackoffCannotPersist(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not enforce directory mode bits for file creation")
+	}
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores directory permissions")
 	}

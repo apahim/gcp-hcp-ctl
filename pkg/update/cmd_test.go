@@ -2,12 +2,18 @@ package update
 
 import (
 	"bytes"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
 )
+
+// failingReader simulates a stdin I/O failure: every read returns the error.
+type failingReader struct{ err error }
+
+func (r failingReader) Read(_ []byte) (int, error) { return 0, r.err }
 
 func TestUpdateCmdAlreadyUpToDate(t *testing.T) {
 	server, _, _ := newFakeGitHub(t, "v0.2.0", nil)
@@ -130,6 +136,53 @@ func TestUpdateCmdPromptEofAborts(t *testing.T) {
 	got, _ := os.ReadFile(exe)
 	if string(got) != "old-binary" {
 		t.Error("a closed stdin replaced the executable")
+	}
+}
+
+// Affirmative input followed by EOF (without a trailing newline) must still
+// be accepted.
+func TestUpdateCmdPromptAcceptedWithoutNewline(t *testing.T) {
+	assets := releaseAssets(t, []byte("new-binary"))
+	server, _, _ := newFakeGitHub(t, "v0.2.0", assets)
+	exe := fakeExecutable(t, "old-binary")
+
+	cmd := newUpdateCmd("v0.1.0", NewClient(WithBaseURL(server.URL)))
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetIn(strings.NewReader("y"))
+	cmd.SetArgs([]string{})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	got, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "new-binary" {
+		t.Errorf("executable content = %q, want the new binary", got)
+	}
+}
+
+// A stdin I/O failure must surface as an error, not a polite decline.
+func TestUpdateCmdPromptInputError(t *testing.T) {
+	assets := releaseAssets(t, []byte("new-binary"))
+	server, _, _ := newFakeGitHub(t, "v0.2.0", assets)
+	exe := fakeExecutable(t, "old-binary")
+
+	cmd := newUpdateCmd("v0.1.0", NewClient(WithBaseURL(server.URL)))
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetIn(failingReader{err: errors.New("stdin is broken")})
+	cmd.SetArgs([]string{})
+	err := cmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), "stdin is broken") {
+		t.Fatalf("error = %v, want the stdin failure to surface", err)
+	}
+	got, _ := os.ReadFile(exe)
+	if string(got) != "old-binary" {
+		t.Error("an input failure replaced the executable")
+	}
+	if strings.Contains(out.String(), "Update aborted.") {
+		t.Errorf("an input failure was reported as a user decline:\n%s", out.String())
 	}
 }
 

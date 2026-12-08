@@ -2,7 +2,9 @@ package update
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -99,14 +101,15 @@ func displayVersion(version string) string {
 }
 
 // confirm prompts on stdout and reads the answer from stdin. Anything other
-// than y or yes aborts, including a closed stdin.
+// than y or yes declines, including a closed stdin; an input failure is
+// returned to the caller instead of masquerading as a decline.
 func confirm(cmd *cobra.Command, exe, latest string) (bool, error) {
 	if err := writef(cmd.OutOrStdout(), "Replace %s with %s? [y/N]: ", exe, latest); err != nil {
 		return false, err
 	}
 	line, err := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
-	if err != nil && line == "" {
-		return false, nil
+	if err != nil && !errors.Is(err, io.EOF) {
+		return false, err
 	}
 	answer := strings.ToLower(strings.TrimSpace(line))
 	return answer == "y" || answer == "yes", nil
