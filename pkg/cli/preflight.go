@@ -387,10 +387,10 @@ func (r *preflightReport) writeText(cmd *cobra.Command) error {
 				for _, line := range strings.Split(rest, "\n") {
 					line = strings.TrimSpace(line)
 					if line == "" {
+						write("\n")
 						continue
 					}
 					if strings.HasPrefix(line, "gcloud ") {
-						write("\n")
 						write("      %s\n", line)
 					} else {
 						write("         %s\n", line)
