@@ -30,6 +30,7 @@ type preflightOptions struct {
 	iamConfigFile     string
 	networkConfigFile string
 	enableIngress     bool
+	checkIAMCreate    bool
 }
 
 type preflightClientsKey struct{}
@@ -84,10 +85,14 @@ does not need to exist. Neither configuration file is changed. Pass
   gcphcpctl preflight --project PROJECT_ID
   gcphcpctl preflight --project PROJECT_ID --region us-central1 \
     --iam-config-file iam.json --network-config-file network.json
+  gcphcpctl preflight --project PROJECT_ID --check-iam-create  # also verify caller can run 'iam create'
 
 This also reports Compute quota headroom and IAM/DNS usage. Pass --region to
 include regional CPU, disk and address quotas. Low headroom and unreadable quota
 or usage checks produce warnings. Unreadable required checks exit nonzero.
+Caller IAM permissions (cloudresourcemanager.projects.testIamPermissions) are
+only checked with --check-iam-create; they are not needed when IAM is
+provisioned externally (e.g. Terraform) and cluster create consumes existing SAs.
 It does not check physical worker capacity, routing,
 NAT or firewall reachability, and does not reserve capacity.`,
 		Args:         cobra.NoArgs,
@@ -116,6 +121,7 @@ NAT or firewall reachability, and does not reserve capacity.`,
 	cmd.Flags().StringVar(&opts.iamConfigFile, "iam-config-file", "", "Existing IAM configuration in the cluster-create receipt format")
 	cmd.Flags().StringVar(&opts.networkConfigFile, "network-config-file", "", "Existing network configuration in the cluster-create format")
 	cmd.Flags().BoolVar(&opts.enableIngress, "enable-ingress", false, "Check ingress wiring for cluster creation with --enable-ingress")
+	cmd.Flags().BoolVar(&opts.checkIAMCreate, "check-iam-create", false, "Check caller permissions for 'iam create' (requires resourcemanager.projects.testIamPermissions)")
 	return cmd
 }
 
@@ -176,17 +182,21 @@ func (o *preflightOptions) run(cmd *cobra.Command, effective *config.Config) err
 			}
 		}
 	}
-	fmt.Fprintln(cmd.ErrOrStderr(), "Checking caller IAM permissions for resource creation...")
+	// Caller IAM permissions are only for `iam create` — not for base preflight.
+	// Base preflight (no --check-iam-create) must not require cloudresourcemanager
+	// testIamPermissions, which enterprise users never need when IAM is provisioned
+	// externally (Terraform) and `cluster create` consumes existing SAs.
 	callerCloud := clients.iam
 	var iamClientErr error
 	if callerCloud == nil {
 		callerCloud, iamClientErr = gcpiam.NewClient(ctx, effective.Project)
-		if iamClientErr != nil {
+		if o.checkIAMCreate && iamClientErr != nil {
 			report.add("Caller IAM permissions", iamClientErr)
 		}
 	}
 	clients.iam = callerCloud
-	if callerCloud != nil {
+	if o.checkIAMCreate && callerCloud != nil {
+		fmt.Fprintln(cmd.ErrOrStderr(), "Checking caller IAM permissions for resource creation...")
 		callerCheck := iam.CheckCallerPermissions(ctx, callerCloud)
 		report.CallerPermissions = &callerCheck
 		var callerErr error
@@ -239,7 +249,7 @@ func (o *preflightOptions) run(cmd *cobra.Command, effective *config.Config) err
 	fmt.Fprintln(cmd.ErrOrStderr(), "Checking quota headroom and IAM/DNS usage...")
 	report.checkQuotas(ctx, effective, clients, iamClientErr)
 	report.observeServices()
-	if callerCloud != nil {
+	if o.checkIAMCreate && callerCloud != nil {
 		identify := clients.identity
 		if identify == nil {
 			identify = callerCloud.CallerIdentity
