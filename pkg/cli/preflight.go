@@ -430,7 +430,14 @@ func (r *preflightReport) writeText(cmd *cobra.Command) error {
 			statusLine("WARN", warning)
 		}
 	}
-	write("\nSummary: %d failure(s), %d warning(s), %d skipped, %d info\nPreflight: %s\n", failures, warnings, skipped, info, r.Status)
+	result := "PASS"
+	if !r.Ready {
+		result = fmt.Sprintf("FAIL (%d failure(s))", failures)
+		if r.Status == "INCOMPLETE" {
+			result = "FAIL (required checks could not be verified)"
+		}
+	}
+	write("\nSummary: %d failure(s), %d warning(s), %d skipped, %d info\nPreflight: %s\n", failures, warnings, skipped, info, result)
 	return writeErr
 }
 

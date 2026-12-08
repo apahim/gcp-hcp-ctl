@@ -582,8 +582,10 @@ from the checks already performed, without duplicate API calls.
 
 An unverified billing or caller-permission check is labeled WARN or SKIP,
 not reported as a missing grant. Required checks that cannot be completed
-still exit nonzero: INCOMPLETE means readiness could not be established;
-BLOCKED means at least one check failed. Missing optional APIs do not block.
+still exit nonzero. The text summary shows PASS or FAIL with a failure count,
+or explains that required checks could not be verified. JSON/YAML status uses
+INCOMPLETE when readiness could not be established and BLOCKED when at least
+one check failed. Missing optional APIs do not block.
 
 If Google reports an API as disabled, preflight names the API and prints an
 enable command for the consumer project identified by Google. This can differ

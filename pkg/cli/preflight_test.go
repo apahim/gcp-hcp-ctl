@@ -331,9 +331,9 @@ func TestPreflightThroughRoot(t *testing.T) {
 				t.Fatal("network check did not run")
 			}
 			if tc.format == "text" {
-				status := "READY"
+				status := "PASS"
 				if blocked {
-					status = "BLOCKED"
+					status = "FAIL (1 failure(s))"
 				}
 				if !strings.Contains(out.String(), "Preflight: "+status) || (!strings.Contains(out.String(), "Existing network") || !strings.Contains(out.String(), "VPC and subnet verified")) {
 					t.Fatalf("missing check results: %s", out.String())
