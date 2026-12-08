@@ -23,12 +23,13 @@ type ReadinessCheck struct {
 }
 
 type ReadinessReport struct {
-	ProjectID        string           `json:"projectId"`
-	ProjectNumber    int64            `json:"projectNumber,omitempty"`
-	Project          ReadinessCheck   `json:"project"`
-	Billing          ReadinessCheck   `json:"billing"`
-	Services         []ReadinessCheck `json:"services"`
-	OptionalServices []ReadinessCheck `json:"optionalServices,omitempty"`
+	ProjectID              string           `json:"projectId"`
+	ProjectNumber          int64            `json:"projectNumber,omitempty"`
+	Project                ReadinessCheck   `json:"project"`
+	Billing                ReadinessCheck   `json:"billing"`
+	Services               []ReadinessCheck `json:"services"`
+	OptionalServices       []ReadinessCheck `json:"optionalServices,omitempty"`
+	ServiceLookupSucceeded bool             `json:"serviceLookupSucceeded"`
 }
 
 func readinessCheck(name, detail string, err error) ReadinessCheck {
@@ -111,6 +112,7 @@ func (c *Client) CheckReadinessReport(ctx context.Context, opts ...option.Client
 		report.Billing = readinessCheck("Billing", "billing is enabled", nil)
 	}
 	checks, err := c.checkServices(ctx, append(append([]string{}, RequiredServices...), "storage.googleapis.com"))
+	report.ServiceLookupSucceeded = err == nil
 	if err != nil {
 		for _, name := range RequiredServices {
 			check := readinessCheck(name, "", err)

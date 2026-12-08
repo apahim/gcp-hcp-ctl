@@ -444,11 +444,7 @@ func (r *preflightReport) observeServices() {
 		r.ObservedServices = append(r.ObservedServices, check)
 	}
 	observe("cloudresourcemanager.googleapis.com", "project lookup", r.Readiness.Project.State != "")
-	usageRead := len(r.Readiness.Services) > 0
-	for _, check := range r.Readiness.Services {
-		usageRead = usageRead && check.Error == nil
-	}
-	observe("serviceusage.googleapis.com", "service-state lookup", usageRead)
+	observe("serviceusage.googleapis.com", "service-state lookup", r.Readiness.ServiceLookupSucceeded)
 	iamRead := false
 	if r.Quotas != nil {
 		for _, finding := range r.Quotas.Objects {
