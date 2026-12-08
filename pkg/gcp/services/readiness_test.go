@@ -19,8 +19,8 @@ func TestCheckReadiness(t *testing.T) {
 		{name: "active project with billing and required APIs", state: "ACTIVE", billing: true},
 		{name: "inactive project", state: "DELETE_REQUESTED", billing: true, wantErr: "not ACTIVE"},
 		{name: "billing disabled", state: "ACTIVE", wantErr: "billing is not enabled"},
-		{name: "project status unreadable", projectCode: 403, wantErr: "cannot verify project status"},
-		{name: "billing unreadable", state: "ACTIVE", billingCode: 403, wantErr: "cannot verify project billing"},
+		{name: "project status unreadable", state: "ACTIVE", billing: true, projectCode: 403},
+		{name: "billing unreadable", state: "ACTIVE", billing: true, billingCode: 403},
 		{name: "required API disabled", state: "ACTIVE", billing: true, disabledAPI: true, wantErr: "dns.googleapis.com"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

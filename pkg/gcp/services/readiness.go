@@ -46,7 +46,7 @@ func readinessCheck(name, detail string, err error) ReadinessCheck {
 func (r *ReadinessReport) Err() error {
 	var failures []error
 	for _, check := range append([]ReadinessCheck{r.Project, r.Billing}, r.Services...) {
-		if check.Passed {
+		if check.Passed || check.Status == "WARN" || check.Status == "SKIP" || check.Status == "INFO" {
 			continue
 		}
 		if check.cause != nil {
@@ -92,6 +92,9 @@ func (c *Client) CheckReadinessReport(ctx context.Context, opts ...option.Client
 	case err != nil:
 		report.Project = readinessCheck("Project status", "", apierror.Wrap("cannot verify project status", err))
 		report.Project.Status = "WARN"
+		report.Project.Passed = true
+		report.Project.Detail = "We couldn't verify that project '" + c.projectID + "' is ACTIVE - " + report.Project.Detail + ". This doesn't mean the project is missing or inactive. Please verify with your GCP administrator that the project exists and is ACTIVE, or if you have permission, enable the Cloud Resource Manager API."
+
 	case project.LifecycleState != "ACTIVE":
 		report.Project = readinessCheck("Project status", "", fmt.Errorf("project is not ACTIVE (state %q)", project.LifecycleState))
 	default:
@@ -106,6 +109,9 @@ func (c *Client) CheckReadinessReport(ctx context.Context, opts ...option.Client
 	case err != nil:
 		report.Billing = readinessCheck("Billing", "", apierror.Wrap("cannot verify project billing", err))
 		report.Billing.Status = "WARN"
+		report.Billing.Passed = true
+		report.Billing.Detail = "We couldn't verify billing for project '" + c.projectID + "' - " + report.Billing.Detail + ". This doesn't mean billing is disabled. Please verify with your billing administrator that billing is enabled for this project."
+
 	case !info.BillingEnabled:
 		report.Billing = readinessCheck("Billing", "", errors.New("billing is not enabled on the project; ask your billing administrator to enable billing"))
 	default:
@@ -116,11 +122,13 @@ func (c *Client) CheckReadinessReport(ctx context.Context, opts ...option.Client
 	if err != nil {
 		for _, name := range RequiredServices {
 			check := readinessCheck(name, "", err)
-			check.Status = "SKIP"
-			check.Detail = name + " state not verified: " + err.Error()
+			check.Status = "WARN"
+			check.Passed = true
+			check.Detail = "We couldn't verify whether '" + name + "' is enabled - Service Usage API unavailable: " + err.Error() + ". This doesn't mean it's disabled. Please verify with your GCP administrator that the required APIs are enabled."
+			check.Error = apierror.From(err)
 			report.Services = append(report.Services, check)
 		}
-		report.OptionalServices = []ReadinessCheck{{Name: "storage.googleapis.com", Status: "SKIP", Detail: "storage.googleapis.com state not verified (optional)", Error: apierror.From(err)}}
+		report.OptionalServices = []ReadinessCheck{{Name: "storage.googleapis.com", Status: "WARN", Passed: true, Detail: "We couldn't verify whether 'storage.googleapis.com' is enabled (optional) - Service Usage API unavailable: " + err.Error() + ". This doesn't mean it's disabled. Please verify with your GCP administrator if you use the internal image registry.", Error: apierror.From(err)}}
 	} else {
 		report.Services = checks[:len(RequiredServices)]
 		optional := checks[len(RequiredServices)]

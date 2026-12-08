@@ -88,8 +88,12 @@ does not need to exist. Neither configuration file is changed. Pass
   gcphcpctl preflight --project PROJECT_ID --check-iam-create  # also verify caller can run 'iam create'
 
 This also reports Compute quota headroom and IAM/DNS usage. Pass --region to
-include regional CPU, disk and address quotas. Low headroom and unreadable quota
-or usage checks produce warnings. Unreadable required checks exit nonzero.
+include regional CPU, disk and address quotas. Low headroom produces warnings.
+If a check cannot be verified due to missing permissions or disabled APIs, it
+is reported as a warning, not a failure - this doesn't mean there is a problem,
+but you should verify with your GCP administrator that the resource is correctly
+configured. Only checks that positively prove a problem (disabled API, missing
+permissions, drift from expected IAM) are reported as failures.
 Caller IAM permissions (cloudresourcemanager.projects.testIamPermissions) are
 only checked with --check-iam-create; they are not needed when IAM is
 provisioned externally (e.g. Terraform) and cluster create consumes existing SAs.
@@ -170,22 +174,34 @@ func (o *preflightOptions) run(cmd *cobra.Command, effective *config.Config) err
 	fmt.Fprintln(cmd.ErrOrStderr(), "Checking project status, billing and required APIs...")
 	readiness, readinessErr := checkReadiness(ctx)
 	report.Readiness = readiness
-	if readinessErr == nil && readiness != nil {
-		readinessErr = readiness.Err()
-	}
-	report.add("Project readiness", readinessErr)
-	if readiness != nil && readinessErr != nil {
-		report.Checks[len(report.Checks)-1].Status = "WARN"
+	if readiness != nil {
+		hasFail := false
+		hasWarn := false
 		for _, check := range append([]services.ReadinessCheck{readiness.Project, readiness.Billing}, readiness.Services...) {
 			if check.Status == "FAIL" {
-				report.Checks[len(report.Checks)-1].Status = "FAIL"
+				hasFail = true
+			} else if check.Status == "WARN" || check.Status == "SKIP" {
+				hasWarn = true
 			}
 		}
+		if hasFail {
+			if readinessErr == nil {
+				readinessErr = readiness.Err()
+			}
+			report.add("Project readiness", readinessErr)
+		} else if hasWarn {
+			detail := "Some checks couldn't be verified - see warnings below. This doesn't mean there is a problem. Please verify with your GCP administrator that the project, billing, and required APIs are correctly configured."
+			report.addWarn("Project readiness", detail, nil)
+		} else {
+			report.add("Project readiness", readinessErr)
+		}
+	} else {
+		report.add("Project readiness", readinessErr)
 	}
 	// Caller IAM permissions are only for `iam create` — not for base preflight.
 	// Base preflight (no --check-iam-create) must not require cloudresourcemanager
-	// testIamPermissions, which enterprise users never need when IAM is provisioned
-	// externally (Terraform) and `cluster create` consumes existing SAs.
+	// testIamPermissions, which is not needed when IAM is provisioned
+	// externally (e.g. Terraform) and `cluster create` consumes existing SAs.
 	callerCloud := clients.iam
 	var iamClientErr error
 	if callerCloud == nil {
@@ -199,13 +215,14 @@ func (o *preflightOptions) run(cmd *cobra.Command, effective *config.Config) err
 		fmt.Fprintln(cmd.ErrOrStderr(), "Checking caller IAM permissions for resource creation...")
 		callerCheck := iam.CheckCallerPermissions(ctx, callerCloud)
 		report.CallerPermissions = &callerCheck
-		var callerErr error
 		if len(callerCheck.Blocking) != 0 {
-			callerErr = fmt.Errorf("%s\n%s", strings.Join(callerCheck.Blocking, "; "), callerCheck.Remediation(effective.Project))
-		}
-		report.add("Caller IAM permissions", callerErr)
-		if callerErr != nil && len(callerCheck.Categories) == 0 && (callerCheck.Error == nil || callerCheck.Error.Code != 400) {
-			report.Checks[len(report.Checks)-1].Status = "SKIP"
+			callerErr := fmt.Errorf("%s\n%s", strings.Join(callerCheck.Blocking, "; "), callerCheck.Remediation(effective.Project))
+			report.add("Caller IAM permissions", callerErr)
+		} else if len(callerCheck.Warnings) != 0 {
+			report.addWarn("Caller IAM permissions", callerCheck.Warnings[0], nil)
+			report.CallerPermissions.Blocking = nil
+		} else {
+			report.add("Caller IAM permissions", nil)
 		}
 	}
 	if proposed != nil {
@@ -218,7 +235,11 @@ func (o *preflightOptions) run(cmd *cobra.Command, effective *config.Config) err
 				err = fmt.Errorf("%d IAM finding(s) require attention", report.IAM.DriftCount())
 			}
 		}
-		report.add("Existing IAM", err)
+		if err != nil && apierror.From(err) != nil {
+			report.addWarn("Existing IAM", "We couldn't verify existing IAM resources - "+err.Error()+". This doesn't mean they are incorrect or missing. Please verify with your GCP administrator that the IAM resources match the expected configuration and that you have permission to view them.", err)
+		} else {
+			report.add("Existing IAM", err)
+		}
 		if report.IAM != nil && report.IAM.InSync {
 			fmt.Fprintln(cmd.ErrOrStderr(), "Checking IAM permission support and required APIs...")
 			roles := make([]plan.CustomRole, 0, len(report.IAM.Roles))
@@ -244,11 +265,14 @@ func (o *preflightOptions) run(cmd *cobra.Command, effective *config.Config) err
 			gcp := proposed.Spec.Platform.GCP
 			networkErr = network.Verify(ctx, networkCloud, gcp.Network, gcp.Subnet)
 		}
-		report.add("Existing network", networkErr)
+		if networkErr != nil && apierror.From(networkErr) != nil {
+			report.addWarn("Existing network", "We couldn't verify the existing VPC and subnet - "+networkErr.Error()+". This doesn't mean they are missing or incorrect. Please verify with your GCP administrator that the network exists and you have permission to view it.", networkErr)
+		} else {
+			report.add("Existing network", networkErr)
+		}
 	}
 	fmt.Fprintln(cmd.ErrOrStderr(), "Checking quota headroom and IAM/DNS usage...")
 	report.checkQuotas(ctx, effective, clients, iamClientErr)
-	report.observeServices()
 	if o.checkIAMCreate && callerCloud != nil {
 		identify := clients.identity
 		if identify == nil {
@@ -270,6 +294,14 @@ func (r *preflightReport) add(name string, err error) {
 		check.Detail = err.Error()
 		check.Error = apierror.From(err)
 		r.Ready = false
+	}
+	r.Checks = append(r.Checks, check)
+}
+
+func (r *preflightReport) addWarn(name, detail string, err error) {
+	check := preflightCheck{Name: name, Passed: true, Status: "WARN", Detail: detail, Error: apierror.From(err)}
+	if detail == "" && err != nil {
+		check.Detail = err.Error()
 	}
 	r.Checks = append(r.Checks, check)
 }
@@ -336,9 +368,6 @@ func (r *preflightReport) writeText(cmd *cobra.Command) error {
 		}
 		write("\nRequired Google Cloud APIs\n")
 		for _, check := range r.Readiness.Services {
-			statusLine(check.Status, check.Detail)
-		}
-		for _, check := range r.ObservedServices {
 			statusLine(check.Status, check.Detail)
 		}
 		if fix := r.Readiness.ServicesFix(); fix != "" {
@@ -449,29 +478,4 @@ func (r *preflightReport) writeText(cmd *cobra.Command) error {
 	}
 	write("\nSummary: %d failure(s), %d warning(s), %d skipped, %d info\nPreflight: %s\n", failures, warnings, skipped, info, result)
 	return writeErr
-}
-
-func (r *preflightReport) observeServices() {
-	if r.Readiness == nil {
-		return
-	}
-	observe := func(name, probe string, available bool) {
-		check := services.ReadinessCheck{Name: name, Status: "WARN", Detail: name + " availability not verified"}
-		if available {
-			check.Status, check.Passed = "OK", true
-			check.Detail = name + " (" + probe + " succeeded)"
-		}
-		r.ObservedServices = append(r.ObservedServices, check)
-	}
-	observe("cloudresourcemanager.googleapis.com", "project lookup", r.Readiness.Project.State != "")
-	observe("serviceusage.googleapis.com", "service-state lookup", r.Readiness.ServiceLookupSucceeded)
-	iamRead := false
-	if r.Quotas != nil {
-		for _, finding := range r.Quotas.Objects {
-			if finding.Name == "Service accounts" && finding.Count != nil {
-				iamRead = true
-			}
-		}
-	}
-	observe("iam.googleapis.com", "service-account listing", iamRead)
 }
