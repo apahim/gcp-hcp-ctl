@@ -1,0 +1,102 @@
+package update
+
+import (
+	"bufio"
+	"fmt"
+	"strings"
+
+	"github.com/spf13/cobra"
+)
+
+// NewUpdateCmd returns the "update" command. currentVersion is the CLI's own
+// build version, the value injected into pkg/cli at link time.
+func NewUpdateCmd(currentVersion string) *cobra.Command {
+	return newUpdateCmd(currentVersion, nil)
+}
+
+// newUpdateCmd builds the command with an injectable GitHub client for tests.
+func newUpdateCmd(currentVersion string, client *Client) *cobra.Command {
+	var checkOnly, assumeYes, force bool
+	cmd := &cobra.Command{
+		Use:   "update",
+		Short: "Update gcphcpctl to the latest GitHub release",
+		Long: `Update gcphcpctl to the latest GitHub release.
+
+Downloads the release archive for the current platform, verifies it against
+the release's SHA256SUMS file, and replaces the gcphcpctl executable in
+place. A confirmation is required unless --yes is passed.
+
+A development build (version "dev" or a local git build) is only replaced
+when --force is passed. The once-daily outdated-version warning can be
+disabled with GCPHCPCTL_UPDATE_CHECK=false or the update_check config key.`,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if client == nil {
+				client = NewClient()
+			}
+			out := cmd.OutOrStdout()
+			release, err := client.LatestRelease(cmd.Context())
+			if err != nil {
+				return fmt.Errorf("checking the latest release: %w", err)
+			}
+			latest, ok := ParseVersion(release.TagName)
+			if !ok {
+				return fmt.Errorf("latest release tag %q is not a valid version", release.TagName)
+			}
+			fmt.Fprintf(out, "Current version: %s\n", displayVersion(currentVersion))
+			fmt.Fprintf(out, "Latest version:  %s\n", release.TagName)
+
+			current, currentParsed := ParseVersion(currentVersion)
+			if currentParsed && IsReleaseBuild(currentVersion) && current.Compare(latest) >= 0 {
+				fmt.Fprintln(out, "Already up to date.")
+				return nil
+			}
+			if checkOnly {
+				fmt.Fprintf(out, "Update available: %s -> %s\n", displayVersion(currentVersion), release.TagName)
+				return nil
+			}
+			if !IsReleaseBuild(currentVersion) && !force {
+				return fmt.Errorf("refusing to replace development build %q; pass --force to update it anyway", currentVersion)
+			}
+			exe, err := currentExecutable()
+			if err != nil {
+				return err
+			}
+			if !assumeYes && !confirm(cmd, exe, release.TagName) {
+				fmt.Fprintln(out, "Update aborted.")
+				return nil
+			}
+			if _, err := Install(cmd.Context(), release, &InstallOptions{
+				Client:     client,
+				Executable: exe,
+				Stdout:     out,
+			}); err != nil {
+				return err
+			}
+			fmt.Fprintf(out, "Successfully updated to %s. Run 'gcphcpctl version' to verify.\n", release.TagName)
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&checkOnly, "check", false, "Only report whether an update is available")
+	cmd.Flags().BoolVar(&assumeYes, "yes", false, "Update without confirmation")
+	cmd.Flags().BoolVar(&force, "force", false, "Replace a development build")
+	return cmd
+}
+
+func displayVersion(version string) string {
+	if strings.TrimSpace(version) == "" {
+		return "unknown"
+	}
+	return version
+}
+
+// confirm prompts on stdout and reads the answer from stdin. Anything other
+// than y or yes aborts, including a closed stdin.
+func confirm(cmd *cobra.Command, exe, latest string) bool {
+	fmt.Fprintf(cmd.OutOrStdout(), "Replace %s with %s? [y/N]: ", exe, latest)
+	line, err := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
+	if err != nil && line == "" {
+		return false
+	}
+	answer := strings.ToLower(strings.TrimSpace(line))
+	return answer == "y" || answer == "yes"
+}

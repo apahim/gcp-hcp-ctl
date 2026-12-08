@@ -1,0 +1,172 @@
+package update
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestInstallReplacesExecutable(t *testing.T) {
+	assets := releaseAssets(t, []byte("new-binary"))
+	server, release, _ := newFakeGitHub(t, "v0.2.0", assets)
+	client := NewClient(WithBaseURL(server.URL))
+
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "gcphcpctl")
+	if err := os.WriteFile(exe, []byte("old-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	result, err := Install(context.Background(), release, &InstallOptions{
+		Client:     client,
+		Executable: exe,
+		Stdout:     &out,
+	})
+	if err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	got, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "new-binary" {
+		t.Errorf("executable content = %q, want the new binary", got)
+	}
+	info, err := os.Stat(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm()&0o111 == 0 {
+		t.Errorf("replaced binary is not executable: %v", info.Mode().Perm())
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".gcphcpctl.update")); !os.IsNotExist(err) {
+		t.Error("temporary update file left behind")
+	}
+	if result.ToVersion != "v0.2.0" || result.Executable != exe {
+		t.Errorf("result = %+v", result)
+	}
+	if result.AssetName != currentAssetName(t) {
+		t.Errorf("result asset = %q", result.AssetName)
+	}
+	for _, want := range []string{"Downloading", "Checksum verified.", "Updating"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("progress output missing %q:\n%s", want, out.String())
+		}
+	}
+}
+
+func TestInstallWindowsZipArchive(t *testing.T) {
+	archive := zipBytes(t, "gcphcpctl.exe", []byte("new-windows-binary"))
+	assets := map[string][]byte{
+		"gcphcpctl_windows_amd64.zip": archive,
+		ChecksumsAssetName("v0.2.0"):  []byte(sha256Hex(archive) + "  gcphcpctl_windows_amd64.zip\n"),
+	}
+	server, release, _ := newFakeGitHub(t, "v0.2.0", assets)
+	client := NewClient(WithBaseURL(server.URL))
+
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "gcphcpctl.exe")
+	if err := os.WriteFile(exe, []byte("old"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Install(context.Background(), release, &InstallOptions{
+		Client:     client,
+		GOOS:       "windows",
+		GOARCH:     "amd64",
+		Executable: exe,
+	}); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	got, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "new-windows-binary" {
+		t.Errorf("executable content = %q", got)
+	}
+}
+
+func TestInstallChecksumMismatch(t *testing.T) {
+	assets := releaseAssets(t, []byte("new-binary"))
+	// Corrupt the checksum so the verified archive no longer matches.
+	name := currentAssetName(t)
+	assets[ChecksumsAssetName("v0.2.0")] = []byte("0000000000000000000000000000000000000000000000000000000000000000  " + name + "\n")
+	server, release, _ := newFakeGitHub(t, "v0.2.0", assets)
+	client := NewClient(WithBaseURL(server.URL))
+
+	exe := filepath.Join(t.TempDir(), "gcphcpctl")
+	if err := os.WriteFile(exe, []byte("old-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Install(context.Background(), release, &InstallOptions{Client: client, Executable: exe})
+	if err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
+		t.Fatalf("error = %v, want a checksum mismatch", err)
+	}
+	got, _ := os.ReadFile(exe)
+	if string(got) != "old-binary" {
+		t.Error("a failed checksum replaced the executable")
+	}
+}
+
+func TestInstallMissingChecksumEntry(t *testing.T) {
+	assets := releaseAssets(t, []byte("new-binary"))
+	assets[ChecksumsAssetName("v0.2.0")] = []byte("0000000000000000000000000000000000000000000000000000000000000000  other.txt\n")
+	server, release, _ := newFakeGitHub(t, "v0.2.0", assets)
+	client := NewClient(WithBaseURL(server.URL))
+
+	exe := filepath.Join(t.TempDir(), "gcphcpctl")
+	if err := os.WriteFile(exe, []byte("old-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Install(context.Background(), release, &InstallOptions{Client: client, Executable: exe})
+	if err == nil || !strings.Contains(err.Error(), "does not list") {
+		t.Fatalf("error = %v, want a missing checksum entry", err)
+	}
+}
+
+func TestInstallMissingAssets(t *testing.T) {
+	// No assets at all: the platform archive is reported missing first.
+	server, release, _ := newFakeGitHub(t, "v0.2.0", map[string][]byte{})
+	client := NewClient(WithBaseURL(server.URL))
+	_, err := Install(context.Background(), release, &InstallOptions{Client: client, Executable: filepath.Join(t.TempDir(), "gcphcpctl")})
+	if err == nil || !strings.Contains(err.Error(), "has no") {
+		t.Fatalf("error = %v, want a missing asset error", err)
+	}
+
+	// Archive present, checksums missing.
+	assets := releaseAssets(t, []byte("new-binary"))
+	delete(assets, ChecksumsAssetName("v0.2.0"))
+	server, release, _ = newFakeGitHub(t, "v0.2.0", assets)
+	_, err = Install(context.Background(), release, &InstallOptions{Client: client, Executable: filepath.Join(t.TempDir(), "gcphcpctl")})
+	if err == nil || !strings.Contains(err.Error(), "SHA256SUMS") {
+		t.Fatalf("error = %v, want a missing checksums asset error", err)
+	}
+}
+
+func TestInstallUnwritableDirectory(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	assets := releaseAssets(t, []byte("new-binary"))
+	server, release, _ := newFakeGitHub(t, "v0.2.0", assets)
+	client := NewClient(WithBaseURL(server.URL))
+
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "gcphcpctl")
+	if err := os.WriteFile(exe, []byte("old-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+
+	_, err := Install(context.Background(), release, &InstallOptions{Client: client, Executable: exe})
+	if err == nil || !strings.Contains(err.Error(), "cannot update the binary") {
+		t.Fatalf("error = %v, want an unwritable-directory error", err)
+	}
+}

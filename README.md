@@ -673,6 +673,35 @@ gcphcpctl ops wf status get <execution-id>
 gcphcpctl ops wf resume approval-flow <execution-id> --data '{"approved": true}'
 ```
 
+### Updating the CLI (`update`)
+
+```bash
+# Check whether a newer release exists without changing anything
+gcphcpctl update --check
+
+# Update to the latest GitHub release (prompts before replacing the binary)
+gcphcpctl update
+
+# Update without the confirmation prompt
+gcphcpctl update --yes
+```
+
+The command downloads the release archive for the current platform, verifies
+it against the release's `SHA256SUMS` file, and replaces the `gcphcpctl`
+executable in place; the new version takes effect on the next invocation. A
+development build (`dev` or a local git build) is only replaced with
+`--force`. If the binary's directory is not writable — for example a
+package-manager install — update through that channel or download from the
+[releases page](https://github.com/openshift-online/gcp-hcp-ctl/releases)
+instead.
+
+Every command also checks GitHub at most once a day and prints a warning to
+stderr when a newer release exists. The check is skipped for non-text output
+formats (`json`, `yaml`), never runs for development builds, and is silent
+when offline or rate limited. Disable it with `GCPHCPCTL_UPDATE_CHECK=false`
+or `update_check: false` in the config file. `GITHUB_TOKEN` is honored for
+the GitHub API requests, mainly to lift CI rate limits.
+
 ## Configuration
 
 Configuration priority: **CLI flags > environment variables > config file**.
@@ -699,6 +728,7 @@ gcphcpctl cluster create my-cluster --region us-central1 --env integration \
 | `--v=N` / `-v=N` | `GCPHCPCTL_VERBOSITY` | `verbosity` | Nonnegative integer, default `0`; HTTP metadata at `6`, headers at `7`, JSON bodies at `8`, curl/timing at `9`, untruncated JSON at `10` |
 | `--api-endpoint` (hidden) | `GCPHCPCTL_API_ENDPOINT` | `api_endpoint` | Explicit platform API endpoint; overrides discovery; not shown in help |
 | `--oidc-endpoint` (hidden) | `GCPHCPCTL_OIDC_ENDPOINT` | `oidc_endpoint` | Explicit OIDC issuer base URL; overrides discovery; not shown in help |
+| - | `GCPHCPCTL_UPDATE_CHECK` | `update_check` | Set `false` to disable the once-daily outdated-version warning |
 
 Config file location: `~/.gcphcpctl/config.yaml`
 
@@ -742,6 +772,7 @@ pkg/
 ├── discovery/        Endpoint discovery manifest client and resolver
 ├── httpdebug/        Invocation-scoped, redacted HTTP metadata tracing
 ├── regions/          List regions advertised by discovery
+├── update/           Self-update from GitHub releases; cached outdated-version check
 ├── infra/
 │   ├── iam/          IAM infrastructure orchestration and CLI commands
 │   └── network/      Network infrastructure orchestration and CLI commands
