@@ -36,6 +36,13 @@ type InstallResult struct {
 	Executable string
 }
 
+// writef writes formatted output, surfacing writer failures instead of
+// reporting success without delivering the message.
+func writef(w io.Writer, format string, args ...any) error {
+	_, err := fmt.Fprintf(w, format, args...)
+	return err
+}
+
 // Install downloads the release's archive and checksums for the target
 // platform, verifies the archive checksum, and replaces the executable in
 // place. The replacement is a rename, so a running process keeps its old
@@ -79,7 +86,9 @@ func Install(ctx context.Context, release *Release, opts *InstallOptions) (*Inst
 	}
 	defer os.RemoveAll(workDir)
 
-	fmt.Fprintf(stdout, "Downloading %s...\n", assetName)
+	if err := writef(stdout, "Downloading %s...\n", assetName); err != nil {
+		return nil, err
+	}
 	archivePath := filepath.Join(workDir, assetName)
 	if err := opts.Client.Download(ctx, archive.BrowserDownloadURL, archivePath); err != nil {
 		return nil, err
@@ -91,12 +100,16 @@ func Install(ctx context.Context, release *Release, opts *InstallOptions) (*Inst
 	if err := verifyChecksum(archivePath, sumsPath, assetName); err != nil {
 		return nil, err
 	}
-	fmt.Fprintln(stdout, "Checksum verified.")
+	if err := writef(stdout, "Checksum verified.\n"); err != nil {
+		return nil, err
+	}
 	binary, err := ExtractBinary(archivePath, goos)
 	if err != nil {
 		return nil, err
 	}
-	fmt.Fprintf(stdout, "Updating %s...\n", exe)
+	if err := writef(stdout, "Updating %s...\n", exe); err != nil {
+		return nil, err
+	}
 	if err := replaceExecutable(exe, binary); err != nil {
 		return nil, err
 	}
@@ -215,8 +228,10 @@ func replaceExecutable(exe string, binary []byte) error {
 			return unwritable(dir, err)
 		}
 		if err := os.Rename(newPath, exe); err != nil {
-			os.Rename(backup, exe)
 			os.Remove(newPath)
+			if restoreErr := os.Rename(backup, exe); restoreErr != nil {
+				return fmt.Errorf("installing the updated binary: %w; restoring the previous binary also failed (%v); the previous binary is preserved at %s", err, restoreErr, backup)
+			}
 			return err
 		}
 		return nil

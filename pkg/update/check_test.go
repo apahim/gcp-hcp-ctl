@@ -45,6 +45,14 @@ func TestWarnIfOutdatedFetchesAndCaches(t *testing.T) {
 	if state.LatestVersion != "v0.2.0" {
 		t.Errorf("cached latest = %q, want v0.2.0", state.LatestVersion)
 	}
+	// The atomic replacement must not leave staging files behind.
+	leftovers, err := filepath.Glob(filepath.Join(filepath.Dir(cache), ".update-check-*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(leftovers) != 0 {
+		t.Errorf("cache staging files left behind: %v", leftovers)
+	}
 
 	// A second check within the interval uses the cache: no new request, and
 	// the warning is still shown.
@@ -158,6 +166,33 @@ func TestWarnIfOutdatedUsesStaleCacheWhenOffline(t *testing.T) {
 	}
 	if !strings.Contains(warnings.String(), "latest: v0.2.0") {
 		t.Errorf("stale cached version was not used while offline:\n%s", warnings.String())
+	}
+}
+
+// TestWarnIfOutdatedSkipsWhenBackoffCannotPersist covers a read-only cache
+// directory: without a durable backoff the check must skip the network
+// entirely rather than delay every command.
+func TestWarnIfOutdatedSkipsWhenBackoffCannotPersist(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	server, _, requests := newFakeGitHub(t, "v0.2.0", nil)
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+
+	checker := NewChecker("v0.1.0",
+		WithCachePath(filepath.Join(dir, "update-check.json")),
+		WithCheckClient(NewClient(WithBaseURL(server.URL))))
+	var warnings bytes.Buffer
+	checker.WarnIfOutdated(context.Background(), &warnings)
+	if warnings.Len() != 0 {
+		t.Errorf("unpersistable backoff produced output:\n%s", warnings.String())
+	}
+	if got := requests.Load(); got != 0 {
+		t.Errorf("API requests = %d, want the check skipped entirely", got)
 	}
 }
 

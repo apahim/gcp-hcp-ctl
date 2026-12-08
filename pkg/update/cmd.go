@@ -42,17 +42,19 @@ disabled with GCPHCPCTL_UPDATE_CHECK=false or the update_check config key.`,
 			if !ok {
 				return fmt.Errorf("latest release tag %q is not a valid version", release.TagName)
 			}
-			fmt.Fprintf(out, "Current version: %s\n", displayVersion(currentVersion))
-			fmt.Fprintf(out, "Latest version:  %s\n", release.TagName)
+			if err := writef(out, "Current version: %s\n", displayVersion(currentVersion)); err != nil {
+				return err
+			}
+			if err := writef(out, "Latest version:  %s\n", release.TagName); err != nil {
+				return err
+			}
 
 			current, currentParsed := ParseVersion(currentVersion)
 			if currentParsed && IsReleaseBuild(currentVersion) && current.Compare(latest) >= 0 {
-				fmt.Fprintln(out, "Already up to date.")
-				return nil
+				return writef(out, "Already up to date.\n")
 			}
 			if checkOnly {
-				fmt.Fprintf(out, "Update available: %s -> %s\n", displayVersion(currentVersion), release.TagName)
-				return nil
+				return writef(out, "Update available: %s -> %s\n", displayVersion(currentVersion), release.TagName)
 			}
 			if !IsReleaseBuild(currentVersion) && !force {
 				return fmt.Errorf("refusing to replace development build %q; pass --force to update it anyway", currentVersion)
@@ -61,9 +63,14 @@ disabled with GCPHCPCTL_UPDATE_CHECK=false or the update_check config key.`,
 			if err != nil {
 				return err
 			}
-			if !assumeYes && !confirm(cmd, exe, release.TagName) {
-				fmt.Fprintln(out, "Update aborted.")
-				return nil
+			if !assumeYes {
+				confirmed, err := confirm(cmd, exe, release.TagName)
+				if err != nil {
+					return err
+				}
+				if !confirmed {
+					return writef(out, "Update aborted.\n")
+				}
 			}
 			if _, err := Install(cmd.Context(), release, &InstallOptions{
 				Client:     client,
@@ -72,7 +79,9 @@ disabled with GCPHCPCTL_UPDATE_CHECK=false or the update_check config key.`,
 			}); err != nil {
 				return err
 			}
-			fmt.Fprintf(out, "Successfully updated to %s. Run 'gcphcpctl version' to verify.\n", release.TagName)
+			if err := writef(out, "Successfully updated to %s. Run 'gcphcpctl version' to verify.\n", release.TagName); err != nil {
+				return fmt.Errorf("updated to %s, but reporting the result failed: %w", release.TagName, err)
+			}
 			return nil
 		},
 	}
@@ -91,12 +100,14 @@ func displayVersion(version string) string {
 
 // confirm prompts on stdout and reads the answer from stdin. Anything other
 // than y or yes aborts, including a closed stdin.
-func confirm(cmd *cobra.Command, exe, latest string) bool {
-	fmt.Fprintf(cmd.OutOrStdout(), "Replace %s with %s? [y/N]: ", exe, latest)
+func confirm(cmd *cobra.Command, exe, latest string) (bool, error) {
+	if err := writef(cmd.OutOrStdout(), "Replace %s with %s? [y/N]: ", exe, latest); err != nil {
+		return false, err
+	}
 	line, err := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
 	if err != nil && line == "" {
-		return false
+		return false, nil
 	}
 	answer := strings.ToLower(strings.TrimSpace(line))
-	return answer == "y" || answer == "yes"
+	return answer == "y" || answer == "yes", nil
 }

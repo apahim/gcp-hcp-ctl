@@ -108,6 +108,8 @@ func (c *Checker) WarnIfOutdated(ctx context.Context, w io.Writer) {
 	if !IsReleaseBuild(c.currentVersion) {
 		return
 	}
+	// A missing or corrupt cache is recoverable: it reads as zero state and
+	// forces the refresh below.
 	state, _ := readCheckState(c.cachePath)
 	if c.now().Sub(state.LastChecked) < c.interval {
 		// The latest version from a previous check stays usable while the
@@ -115,13 +117,22 @@ func (c *Checker) WarnIfOutdated(ctx context.Context, w io.Writer) {
 		c.warn(w, state.LatestVersion)
 		return
 	}
+	// Record the backoff before the request. When the state cannot be
+	// persisted (for example a read-only cache directory), skipping the
+	// check entirely is better than delaying every command on a network
+	// round trip whose outcome can never be remembered.
+	state.LastChecked = c.now()
+	if err := writeCheckState(c.cachePath, state); err != nil {
+		return
+	}
 	if release, err := c.client.LatestRelease(ctx); err == nil {
 		if _, ok := ParseVersion(release.TagName); ok {
 			state.LatestVersion = release.TagName
+			// Best effort: the backoff is already durable, so a failure to
+			// record the new latest only costs a later refresh.
+			_ = writeCheckState(c.cachePath, state)
 		}
 	}
-	state.LastChecked = c.now()
-	writeCheckState(c.cachePath, state)
 	c.warn(w, state.LatestVersion)
 }
 
@@ -156,16 +167,38 @@ func readCheckState(path string) (checkState, error) {
 	return state, nil
 }
 
-func writeCheckState(path string, state checkState) {
+// writeCheckState atomically replaces the cache: a concurrent reader sees
+// either the previous state or the complete new one, never a truncated or
+// partially written file, and a failed write leaves the previous state in
+// place.
+func writeCheckState(path string, state checkState) error {
 	if path == "" {
-		return
+		return fmt.Errorf("no cache path is available")
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
 	}
 	data, err := json.Marshal(state)
 	if err != nil {
-		return
+		return err
 	}
-	_ = os.WriteFile(path, data, 0o600)
+	file, err := os.CreateTemp(dir, ".update-check-*")
+	if err != nil {
+		return err
+	}
+	tempPath := file.Name()
+	// A no-op once the rename below succeeds.
+	defer os.Remove(tempPath)
+	if _, err := file.Write(data); err != nil {
+		file.Close()
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tempPath, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tempPath, path)
 }

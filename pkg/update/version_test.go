@@ -24,6 +24,11 @@ func TestParseVersion(t *testing.T) {
 		{input: "v1.2.x"},
 		{input: "vv1.2.3"},
 		{input: "v1..3"},
+		{input: "v1.2.3-"},       // empty pre-release
+		{input: "v1.2.3+"},       // empty build metadata
+		{input: "v1.2.3-rc..1"},  // empty pre-release identifier
+		{input: "v1.2.3-rc.1!"},  // invalid character
+		{input: "v1.2.3+bu ild"}, // invalid metadata character
 	} {
 		t.Run(tc.input, func(t *testing.T) {
 			got, ok := ParseVersion(tc.input)
@@ -116,6 +121,7 @@ func TestIsReleaseBuild(t *testing.T) {
 		{version: "v0.2.0-14.ga1b2c3d4"},          // long unambiguous hash
 		{version: "v0.2.0-14-github", want: true}, // not a hex hash: still a release pre-release
 		{version: "v0.2.0-rc.1-14-github", want: true},
+		{version: "v1.2.3-"}, // empty pre-release: not a valid version
 		{version: " v0.2.0 ", want: true},
 	} {
 		t.Run(tc.version, func(t *testing.T) {

@@ -20,16 +20,24 @@ type Version struct {
 
 // ParseVersion parses vX.Y.Z or X.Y.Z with an optional pre-release and build
 // metadata. The second return value is false for anything that is not a
-// semantic version, such as "dev" or a bare commit hash.
+// semantic version, such as "dev", a bare commit hash, or malformed input
+// like "v1.2.3-", "v1.2.3+", or "v1.2.3-rc..1".
 func ParseVersion(s string) (Version, bool) {
 	s = strings.TrimSpace(s)
 	s = strings.TrimPrefix(s, "v")
 	if i := strings.IndexByte(s, '+'); i >= 0 {
+		metadata := s[i+1:]
 		s = s[:i] // build metadata never affects ordering
+		if !validIdentifiers(metadata) {
+			return Version{}, false
+		}
 	}
 	var preRelease string
 	if i := strings.IndexByte(s, '-'); i >= 0 {
 		s, preRelease = s[:i], s[i+1:]
+		if preRelease == "" || !validIdentifiers(preRelease) {
+			return Version{}, false
+		}
 	}
 	parts := strings.Split(s, ".")
 	if len(parts) != 3 {
@@ -153,6 +161,28 @@ func hasDescribeMarker(preRelease string) bool {
 		}
 	}
 	return false
+}
+
+// validIdentifiers reports whether a dot-separated pre-release or build
+// metadata part is well formed: nonempty identifiers of ASCII alphanumerics
+// and hyphens (semver 9-10).
+func validIdentifiers(part string) bool {
+	if part == "" {
+		return false
+	}
+	for _, identifier := range strings.Split(part, ".") {
+		if identifier == "" {
+			return false
+		}
+		for _, r := range identifier {
+			switch {
+			case r >= '0' && r <= '9', r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r == '-':
+			default:
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func isDecimal(s string) bool {
