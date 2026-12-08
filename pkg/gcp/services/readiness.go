@@ -105,7 +105,7 @@ func (c *Client) CheckReadinessReport(ctx context.Context, opts ...option.Client
 		}
 		fixPart := ""
 		if report.Project.Error != nil && report.Project.Error.Fix != "" {
-			fixPart = "\n\n    " + report.Project.Error.Fix
+			fixPart = "\n\nIf you have permission, you can enable it with:\n\n    " + report.Project.Error.Fix
 		}
 		report.Project.Detail = "We couldn't verify that project '" + c.projectID + "' is ACTIVE - " + errDetail + "." + fixPart + "\n\nThis doesn't mean the project is missing or inactive. Please verify with your GCP administrator that the project exists and is ACTIVE."
 
@@ -134,7 +134,7 @@ func (c *Client) CheckReadinessReport(ctx context.Context, opts ...option.Client
 		}
 		fixPart := ""
 		if report.Billing.Error != nil && report.Billing.Error.Fix != "" {
-			fixPart = "\n\n    " + report.Billing.Error.Fix
+			fixPart = "\n\nIf you have permission, you can enable it with:\n\n    " + report.Billing.Error.Fix
 		}
 		report.Billing.Detail = "We couldn't verify billing for project '" + c.projectID + "' - " + errDetail + "." + fixPart + "\n\nThis doesn't mean billing is disabled. Please verify with your billing administrator that billing is enabled for this project."
 
