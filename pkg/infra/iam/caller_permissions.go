@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"github.com/openshift-online/gcp-hcp-ctl/pkg/gcp/apierror"
 )
 
 // CallerPermissionCategory groups the permissions needed for one kind of
@@ -20,6 +22,7 @@ type CallerPermissionCategory struct {
 type CallerPermissionCheck struct {
 	Categories []CallerPermissionCategory `json:"categories"`
 	Blocking   []string                   `json:"blocking,omitempty"`
+	Error      *apierror.Diagnostic       `json:"error,omitempty"`
 }
 
 type callerPermissionTester interface {
@@ -96,7 +99,8 @@ func CheckCallerPermissions(ctx context.Context, cloud callerPermissionTester) C
 	granted, err := cloud.TestCallerPermissions(ctx, all)
 	if err != nil {
 		return CallerPermissionCheck{
-			Blocking: []string{fmt.Sprintf("testing caller permissions: %v", err)},
+			Blocking: []string{fmt.Sprintf("cannot verify caller permissions: %v", err)},
+			Error:    apierror.From(err),
 		}
 	}
 

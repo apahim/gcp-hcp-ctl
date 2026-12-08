@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/openshift-online/gcp-hcp-ctl/pkg/gcp/dns"
 	gcpiam "github.com/openshift-online/gcp-hcp-ctl/pkg/gcp/iam"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/gcp/networking"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/gcp/services"
@@ -199,6 +200,9 @@ func preflightFixture(t *testing.T, failIAM bool) (preflightClients, *iam.Receip
 	responses["/v1/projects/test-project:testIamPermissions"] = map[string]any{"permissions": allCallerPermissions}
 	networkRead := &atomic.Bool{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if servePreflightQuotaResponse(w, r) {
+			return
+		}
 		_, readPolicy := policies[r.URL.Path]
 		readOnlyPost := r.Method == http.MethodPost && (readPolicy || r.URL.Path == "/v1/projects/test-project:getIamPolicy" || r.URL.Path == "/v1/permissions:queryTestablePermissions" || r.URL.Path == "/v1/projects/test-project:testIamPermissions")
 		if r.Method != http.MethodGet && !readOnlyPost {
@@ -239,13 +243,19 @@ func preflightFixture(t *testing.T, failIAM bool) (preflightClients, *iam.Receip
 	if err != nil {
 		t.Fatal(err)
 	}
+	dnsClient, err := dns.NewClient(t.Context(), "test-project", opts...)
+	if err != nil {
+		t.Fatal(err)
+	}
 	platform, err := platformapi.NewClientForTest(server.URL, "test-project")
 	if err != nil {
 		t.Fatal(err)
 	}
 	return preflightClients{
-		project:  func(ctx context.Context) error { return serviceClient.CheckReadiness(ctx, opts...) },
-		platform: platform, iam: iamClient, network: networkClient,
+		readiness: func(ctx context.Context) (*services.ReadinessReport, error) {
+			return serviceClient.CheckReadinessReport(ctx, opts...)
+		},
+		platform: platform, iam: iamClient, network: networkClient, dns: dnsClient,
 	}, receipt, &network.CreateOutput{ProjectID: "test-project", Region: "us-central1", NetworkName: "customer-vpc", SubnetName: "customer-subnet"}, networkRead
 }
 
@@ -321,11 +331,11 @@ func TestPreflightThroughRoot(t *testing.T) {
 				t.Fatal("network check did not run")
 			}
 			if tc.format == "text" {
-				status := "READY"
+				status := "PASS"
 				if blocked {
-					status = "BLOCKED"
+					status = "FAIL (1 failure(s))"
 				}
-				if !strings.Contains(out.String(), "Preflight: "+status) || !strings.Contains(out.String(), "Existing network: PASS") {
+				if !strings.Contains(out.String(), "Preflight: "+status) || (!strings.Contains(out.String(), "Existing network") || !strings.Contains(out.String(), "VPC and subnet verified")) {
 					t.Fatalf("missing check results: %s", out.String())
 				}
 				return

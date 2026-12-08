@@ -4,12 +4,11 @@ package services
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/go-logr/logr"
-	"google.golang.org/api/googleapi"
+	"github.com/openshift-online/gcp-hcp-ctl/pkg/gcp/apierror"
 	"google.golang.org/api/option"
 	"google.golang.org/api/serviceusage/v1"
 )
@@ -33,13 +32,9 @@ const stateEnabled = "ENABLED"
 //   - networkservices / networkmanagement: required by ingress and
 //     connectivity components.
 //
-// iam.googleapis.com and cloudresourcemanager.googleapis.com are deliberately
-// excluded: both function regardless of their Service Usage flag (verified on
-// a fresh project: service-account creation and project lookups succeed while
-// both report DISABLED), so their state carries no signal about whether the
-// platform will work. Requiring them produced false failures on healthy
-// projects; their 403 errors are already covered by the reactive hints in
-// pkg/gcp/iam/client.go.
+// IAM and Resource Manager availability is checked by the actual API calls.
+// Their Service Usage flags do not consistently reflect availability; explicit
+// SERVICE_DISABLED errors identify the API and consumer project to enable.
 var RequiredServices = []string{
 	"iamcredentials.googleapis.com",
 	"compute.googleapis.com",
@@ -89,14 +84,36 @@ func NewClient(ctx context.Context, projectID string, opts ...option.ClientOptio
 // returns an error listing every service that is not enabled, together with
 // the gcloud command that enables them.
 func (c *Client) CheckRequiredEnabled(ctx context.Context) error {
+	checks, err := c.checkRequiredServices(ctx)
+	if err != nil {
+		return err
+	}
+	var disabled []string
+	for _, check := range checks {
+		if !check.Passed {
+			disabled = append(disabled, check.Name)
+		}
+	}
+	if len(disabled) > 0 {
+		return fmt.Errorf("required Google Cloud services are not enabled in project %s: %s\n\n  Run: %s",
+			c.projectID, strings.Join(disabled, ", "), enableCommand(c.projectID, disabled))
+	}
+	return nil
+}
+
+func (c *Client) checkRequiredServices(ctx context.Context) ([]ReadinessCheck, error) {
+	return c.checkServices(ctx, RequiredServices)
+}
+
+func (c *Client) checkServices(ctx context.Context, services []string) ([]ReadinessCheck, error) {
 	parent := "projects/" + c.projectID
-	names := make([]string, 0, len(RequiredServices))
-	for _, name := range RequiredServices {
+	names := make([]string, 0, len(services))
+	for _, name := range services {
 		names = append(names, fmt.Sprintf("%s/services/%s", parent, name))
 	}
 	resp, err := c.service.Services.BatchGet(parent).Names(names...).Context(ctx).Do()
 	if err != nil {
-		return wrapAuthError("checking service enablement", err)
+		return nil, wrapAuthError("checking service enablement", err)
 	}
 	// BatchGet returns full resource names that may use the project number
 	// rather than the project ID, so key states by the service name suffix.
@@ -104,18 +121,27 @@ func (c *Client) CheckRequiredEnabled(ctx context.Context) error {
 	for _, svc := range resp.Services {
 		stateByName[serviceName(svc.Name)] = svc.State
 	}
-	var disabled []string
-	for _, name := range RequiredServices {
-		if stateByName[name] != stateEnabled {
-			disabled = append(disabled, name)
+	var checks []ReadinessCheck
+	for _, name := range services {
+		check := ReadinessCheck{Name: name, Passed: stateByName[name] == stateEnabled, Detail: name, State: stateByName[name]}
+		switch check.State {
+		case stateEnabled:
+			check.Status = "OK"
+		case "DISABLED":
+			check.Status = "FAIL"
+			check.Detail += " is not enabled"
+			check.Fix = enableCommand(c.projectID, []string{name})
+		default:
+			check.Status = "SKIP"
+			check.Detail += " state is not reported by Google"
 		}
+		checks = append(checks, check)
 	}
-	if len(disabled) > 0 {
-		return fmt.Errorf("required Google Cloud services are not enabled in project %s: %s\n\n"+
-			"  Run: gcloud services enable %s --project %s",
-			c.projectID, strings.Join(disabled, ", "), strings.Join(disabled, " "), c.projectID)
-	}
-	return nil
+	return checks, nil
+}
+
+func enableCommand(projectID string, services []string) string {
+	return fmt.Sprintf("gcloud services enable %s --project %s", strings.Join(services, " "), projectID)
 }
 
 // serviceName extracts the service name from a full Service Usage resource
@@ -134,22 +160,7 @@ func wrapAuthError(action string, err error) error {
 		return fmt.Errorf("%s: no GCP credentials found\n\n"+
 			"  Run: gcloud auth application-default login\n"+
 			"  Or set GOOGLE_APPLICATION_CREDENTIALS to a service account key file", action)
-	case isPermissionDeniedError(err):
-		return fmt.Errorf("%s: permission denied\n\n"+
-			"  %v\n\n"+
-			"  Ensure your account can view service usage state in the project\n"+
-			"  (roles/serviceusage.serviceUsageViewer) and that the Service Usage API\n"+
-			"  is enabled: gcloud services enable serviceusage.googleapis.com --project <project>", action, err)
 	default:
-		return fmt.Errorf("%s: %w", action, err)
+		return apierror.Wrap(action, err)
 	}
-}
-
-func isPermissionDeniedError(err error) bool {
-	var apiErr *googleapi.Error
-	if errors.As(err, &apiErr) && apiErr.Code == 403 {
-		return true
-	}
-	msg := err.Error()
-	return strings.Contains(msg, "PermissionDenied") || strings.Contains(msg, "permission denied")
 }

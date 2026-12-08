@@ -79,7 +79,7 @@ func serviceStateHandler(t *testing.T, states map[string]string, omit ...string)
 
 // allEnabledStates returns every required service marked ENABLED.
 func allEnabledStates() map[string]string {
-	states := map[string]string{}
+	states := map[string]string{"storage.googleapis.com": "ENABLED"}
 	for _, name := range RequiredServices {
 		states[name] = "ENABLED"
 	}
@@ -95,9 +95,8 @@ func TestCheckRequiredEnabledAllEnabled(t *testing.T) {
 }
 
 // TestRequiredServicesPinned pins the shared list: every entry is a service
-// whose disablement demonstrably breaks the platform. iam.googleapis.com and
-// cloudresourcemanager.googleapis.com are deliberately absent (they function
-// regardless of their Service Usage state); see the RequiredServices comment.
+// whose disablement demonstrably breaks the platform. IAM and Resource Manager
+// are tested by their API calls rather than their Service Usage flags.
 func TestRequiredServicesPinned(t *testing.T) {
 	want := []string{
 		"iamcredentials.googleapis.com",
@@ -188,7 +187,7 @@ func TestCheckRequiredEnabledAPIError(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected an error when the Service Usage API call fails")
 	}
-	for _, want := range []string{"permission denied", "serviceusage"} {
+	for _, want := range []string{"permission denied", "checking service enablement"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not contain %q", err.Error(), want)
 		}
@@ -215,7 +214,7 @@ func TestWrapAuthError(t *testing.T) {
 		{
 			name:         "googleapi 403",
 			err:          &googleapi.Error{Code: 403, Message: "forbidden"},
-			wantContains: "roles/serviceusage.serviceUsageViewer",
+			wantContains: "permission denied",
 		},
 		{
 			name:         "other errors are wrapped",
