@@ -15,6 +15,7 @@ import (
 )
 
 func TestWarnIfOutdatedFetchesAndCaches(t *testing.T) {
+	markReleaseBuild(t)
 	server, _, requests := newFakeGitHub(t, "v0.2.0", nil)
 	cache := filepath.Join(t.TempDir(), "update-check.json")
 	checker := NewChecker("v0.1.0",
@@ -68,6 +69,7 @@ func TestWarnIfOutdatedFetchesAndCaches(t *testing.T) {
 }
 
 func TestWarnIfOutdatedSilentWhenCurrent(t *testing.T) {
+	markReleaseBuild(t)
 	server, _, requests := newFakeGitHub(t, "v0.2.0", nil)
 	checker := NewChecker("v0.2.0",
 		WithCachePath(filepath.Join(t.TempDir(), "update-check.json")),
@@ -103,6 +105,7 @@ func TestWarnIfOutdatedSkipsDevelopmentBuilds(t *testing.T) {
 }
 
 func TestWarnIfOutdatedSilentOnFailureAndBacksOff(t *testing.T) {
+	markReleaseBuild(t)
 	var requests int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		requests++
@@ -140,6 +143,7 @@ func TestWarnIfOutdatedSilentOnFailureAndBacksOff(t *testing.T) {
 }
 
 func TestWarnIfOutdatedUsesStaleCacheWhenOffline(t *testing.T) {
+	markReleaseBuild(t)
 	var requests int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		requests++
@@ -180,6 +184,7 @@ func TestWarnIfOutdatedSkipsWhenBackoffCannotPersist(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores directory permissions")
 	}
+	markReleaseBuild(t)
 	server, _, requests := newFakeGitHub(t, "v0.2.0", nil)
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0o500); err != nil {
@@ -201,6 +206,7 @@ func TestWarnIfOutdatedSkipsWhenBackoffCannotPersist(t *testing.T) {
 }
 
 func TestWarnIfOutdatedInvalidCacheRefetches(t *testing.T) {
+	markReleaseBuild(t)
 	server, _, requests := newFakeGitHub(t, "v0.2.0", nil)
 	cache := filepath.Join(t.TempDir(), "update-check.json")
 	if err := os.WriteFile(cache, []byte("not json"), 0o600); err != nil {
@@ -220,7 +226,25 @@ func TestWarnIfOutdatedInvalidCacheRefetches(t *testing.T) {
 	}
 }
 
+// A local build at a clean tag has a release-shaped version but no
+// release-pipeline stamp; it must neither warn nor hit the API.
+func TestWarnIfOutdatedSkipsUnstampedBuilds(t *testing.T) {
+	server, _, requests := newFakeGitHub(t, "v9.9.9", nil)
+	checker := NewChecker("v0.1.0",
+		WithCachePath(filepath.Join(t.TempDir(), "update-check.json")),
+		WithCheckClient(NewClient(WithBaseURL(server.URL))))
+	var warnings bytes.Buffer
+	checker.WarnIfOutdated(context.Background(), &warnings)
+	if warnings.Len() != 0 {
+		t.Errorf("unstamped build produced output:\n%s", warnings.String())
+	}
+	if got := requests.Load(); got != 0 {
+		t.Errorf("unstamped build made %d API requests", got)
+	}
+}
+
 func TestWarnIfOutdatedPrereleaseLatest(t *testing.T) {
+	markReleaseBuild(t)
 	// GitHub's latest endpoint excludes prereleases, but a prerelease tag in
 	// the position must not warn users of an equal-or-older current release.
 	server, _, _ := newFakeGitHub(t, "v0.2.0-rc.1", nil)

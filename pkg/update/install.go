@@ -4,12 +4,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 )
 
 // osExecutable is swapped in tests so Install can target a temporary binary.
@@ -180,10 +182,41 @@ func checksumFor(sums, assetName string) (string, bool) {
 	return "", false
 }
 
+// updateLockStaleAfter is how old a lock file may be before a concurrent
+// gcphcpctl update considers it abandoned (for example after a crash) and
+// breaks it.
+const updateLockStaleAfter = 10 * time.Minute
+
+// acquireUpdateLock takes an exclusive lock file beside the executable,
+// serializing the Windows backup-and-replace sequence. Unix renames are
+// atomic and staging files are unique per update, so only the Windows
+// rotation through the ".old" backup needs the guard: it briefly leaves the
+// executable absent, and concurrent updates could otherwise delete or
+// rotate each other's backup. A lock older than updateLockStaleAfter is
+// treated as abandoned and broken once.
+func acquireUpdateLock(exe string) (*os.File, error) {
+	lockPath := exe + ".lock"
+	for {
+		file, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY|os.O_TRUNC, 0o666)
+		if err == nil {
+			return file, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return nil, err
+		}
+		info, statErr := os.Stat(lockPath)
+		if statErr != nil || time.Since(info.ModTime()) < updateLockStaleAfter {
+			return nil, fmt.Errorf("another gcphcpctl update appears to be in progress; wait for it to finish or remove %s", lockPath)
+		}
+		os.Remove(lockPath) // abandoned lock from a crashed updater
+	}
+}
+
 // replaceExecutable writes the new binary beside the current executable and
 // renames it into place. On Windows a running executable cannot be renamed
 // over, so the old one is rotated to a ".old" file first and restored if the
-// swap fails.
+// swap fails; the rotation is serialized by a lock file so concurrent
+// updates cannot interfere with each other's backup.
 func replaceExecutable(exe string, binary []byte) error {
 	info, err := os.Stat(exe)
 	if err != nil {
@@ -221,6 +254,14 @@ func replaceExecutable(exe string, binary []byte) error {
 	}
 
 	if runtime.GOOS == "windows" {
+		lock, err := acquireUpdateLock(exe)
+		if err != nil {
+			os.Remove(newPath)
+			return fmt.Errorf("cannot update %s: %w", exe, err)
+		}
+		defer os.Remove(lock.Name())
+		defer lock.Close()
+
 		backup := exe + ".old"
 		os.Remove(backup)
 		if err := os.Rename(exe, backup); err != nil {

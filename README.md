@@ -688,10 +688,13 @@ gcphcpctl update --yes
 
 The command downloads the release archive for the current platform, verifies
 it against the release's `SHA256SUMS` file, and replaces the `gcphcpctl`
-executable in place; the new version takes effect on the next invocation. A
-development build (`dev` or a local git build) is only replaced with
-`--force`. If the binary's directory is not writable — for example a
-package-manager install — update through that channel or download from the
+executable in place; the new version takes effect on the next invocation.
+Release binaries are identified by a build stamp injected by the release
+pipeline, not by the version string alone: anything built locally —
+including `make build` at a clean tag — counts as a development build and is
+only replaced with `--force`. If the binary's directory is not writable —
+for example a package-manager install — update through that channel or
+download from the
 [releases page](https://github.com/openshift-online/gcp-hcp-ctl/releases)
 instead.
 

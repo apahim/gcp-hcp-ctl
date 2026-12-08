@@ -37,7 +37,7 @@ fi
 printf 'Using Go %s from the tagged go.mod\n' "$go_version"
 module=github.com/openshift-online/gcp-hcp-ctl
 build_date=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
-ldflags="-X $module/pkg/cli.version=$release_tag -X $module/pkg/cli.commit=$release_commit -X $module/pkg/cli.date=$build_date"
+ldflags="-X $module/pkg/cli.version=$release_tag -X $module/pkg/cli.commit=$release_commit -X $module/pkg/cli.date=$build_date -X $module/pkg/update.ReleaseBuild=true"
 release_files=()
 
 for target_os in linux darwin windows; do

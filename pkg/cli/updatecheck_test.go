@@ -41,11 +41,20 @@ func injectUpdateChecker(t *testing.T, latestTag string) *int32 {
 	return &requests
 }
 
+// setVersion sets the CLI version and stamps the test binary as a
+// release-pipeline build, matching how the release pipeline injects both
+// at build time. Tests that want development-build behavior leave both at
+// their defaults.
 func setVersion(t *testing.T, value string) {
 	t.Helper()
 	orig := version
 	version = value
-	t.Cleanup(func() { version = orig })
+	origRelease := update.ReleaseBuild
+	update.ReleaseBuild = "true"
+	t.Cleanup(func() {
+		version = orig
+		update.ReleaseBuild = origRelease
+	})
 }
 
 // runRoot executes args against a fresh root command and returns stdout,

@@ -1,6 +1,9 @@
 package update
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+)
 
 func TestParseVersion(t *testing.T) {
 	for _, tc := range []struct {
@@ -104,27 +107,43 @@ func TestVersionCompare(t *testing.T) {
 func TestIsReleaseBuild(t *testing.T) {
 	for _, tc := range []struct {
 		version string
+		stamped bool // release-pipeline stamp (pkg/update.ReleaseBuild)
 		want    bool
 	}{
-		{version: "v0.2.0", want: true},
-		{version: "v0.2.0-rc.1", want: true},
-		{version: "v1.2.3-0.1.0", want: true},
+		// Stamped builds with clean tagged versions are releases.
+		{version: "v0.2.0", stamped: true, want: true},
+		{version: "v0.2.0-rc.1", stamped: true, want: true},
+		{version: "v1.2.3-0.1.0", stamped: true, want: true},
+		{version: "v0.2.0-14-github", stamped: true, want: true}, // not a hex hash: still a release pre-release
+		{version: "v0.2.0-rc.1-14-github", stamped: true, want: true},
+		{version: " v0.2.0 ", stamped: true, want: true},
+		// Without the release stamp nothing is a release build, including a
+		// clean tag built locally with make build.
+		{version: "v0.2.0"},
+		{version: "v0.2.0-rc.1"},
+		// Development versions never count, stamped or not.
 		{version: "dev"},
-		{version: "unknown"},
-		{version: "abc1234"},
-		{version: "0.2.0"},              // no v prefix: not a release tag
-		{version: "v0.2.0-14-gabc1234"}, // git describe with commits since the tag
-		{version: "v0.2.0-dirty"},       // git describe with uncommitted changes
-		{version: "v0.2.0-rc.1-dirty"},  // dirty suffix inside a prerelease identifier
-		{version: "v0.2.0-rc.1-14-gabc1234-dirty"},
-		{version: "v0.2.0-14-gabc1234-dirty"},
-		{version: "v0.2.0-14.ga1b2c3d4"},          // long unambiguous hash
-		{version: "v0.2.0-14-github", want: true}, // not a hex hash: still a release pre-release
-		{version: "v0.2.0-rc.1-14-github", want: true},
-		{version: "v1.2.3-"}, // empty pre-release: not a valid version
-		{version: " v0.2.0 ", want: true},
+		{version: "dev", stamped: true},
+		{version: "unknown", stamped: true},
+		{version: "abc1234", stamped: true},
+		{version: "0.2.0", stamped: true}, // no v prefix: not a release tag
+		{version: "v0.2.0-14-gabc1234"},   // git describe with commits since the tag
+		{version: "v0.2.0-14-gabc1234", stamped: true},
+		{version: "v0.2.0-dirty", stamped: true}, // git describe with uncommitted changes
+		{version: "v0.2.0-rc.1-dirty", stamped: true},
+		{version: "v0.2.0-rc.1-14-gabc1234-dirty", stamped: true},
+		{version: "v0.2.0-14-gabc1234-dirty", stamped: true},
+		{version: "v0.2.0-14.ga1b2c3d4", stamped: true}, // long unambiguous hash
+		{version: "v1.2.3-", stamped: true},             // empty pre-release: not a valid version
 	} {
-		t.Run(tc.version, func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s/stamped=%t", tc.version, tc.stamped), func(t *testing.T) {
+			orig := ReleaseBuild
+			if tc.stamped {
+				ReleaseBuild = "true"
+			} else {
+				ReleaseBuild = ""
+			}
+			t.Cleanup(func() { ReleaseBuild = orig })
 			if got := IsReleaseBuild(tc.version); got != tc.want {
 				t.Errorf("IsReleaseBuild(%q) = %t, want %t", tc.version, got, tc.want)
 			}

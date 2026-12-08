@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestInstallReplacesExecutable(t *testing.T) {
@@ -178,4 +179,48 @@ func TestInstallUnwritableDirectory(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "cannot update the binary") {
 		t.Fatalf("error = %v, want an unwritable-directory error", err)
 	}
+}
+
+func TestAcquireUpdateLock(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "gcphcpctl")
+	lockPath := exe + ".lock"
+
+	lock, err := acquireUpdateLock(exe)
+	if err != nil {
+		t.Fatalf("acquireUpdateLock: %v", err)
+	}
+
+	// A second acquisition while the lock is held must fail without
+	// disturbing the holder.
+	if _, err := acquireUpdateLock(exe); err == nil || !strings.Contains(err.Error(), "in progress") {
+		t.Fatalf("error = %v, want a concurrent-update refusal", err)
+	}
+	if _, err := os.Stat(lockPath); err != nil {
+		t.Fatalf("failed acquisition disturbed the held lock: %v", err)
+	}
+
+	// Releasing the lock allows the next acquisition.
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(lockPath); err != nil {
+		t.Fatal(err)
+	}
+	lock, err = acquireUpdateLock(exe)
+	if err != nil {
+		t.Fatalf("acquireUpdateLock after release: %v", err)
+	}
+	lock.Close()
+
+	// A lock older than the staleness threshold is broken and reacquired.
+	stale := time.Now().Add(-(updateLockStaleAfter + time.Minute))
+	if err := os.Chtimes(lockPath, stale, stale); err != nil {
+		t.Fatal(err)
+	}
+	lock, err = acquireUpdateLock(exe)
+	if err != nil {
+		t.Fatalf("acquireUpdateLock over a stale lock: %v", err)
+	}
+	lock.Close()
 }

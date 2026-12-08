@@ -102,8 +102,10 @@ func DefaultCachePath() string {
 // WarnIfOutdated writes a warning to w when a newer release exists. The
 // GitHub request runs at most once per interval, recorded in the cache file,
 // so a persistent failure (for example while offline) also backs off instead
-// of delaying every command. Development builds and any check failure are
-// silent.
+// of delaying every command. The limit is best-effort under concurrency:
+// simultaneous invocations that all see a stale cache can each fetch once
+// before any of them records the backoff. Development builds and any check
+// failure are silent.
 func (c *Checker) WarnIfOutdated(ctx context.Context, w io.Writer) {
 	if !IsReleaseBuild(c.currentVersion) {
 		return

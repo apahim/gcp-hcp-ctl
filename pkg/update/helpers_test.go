@@ -142,3 +142,12 @@ func fakeExecutable(t *testing.T, content string) string {
 	t.Cleanup(func() { osExecutable = orig })
 	return exe
 }
+
+// markReleaseBuild stamps the test binary as a release-pipeline build, the
+// way hack/release-build.sh injects the flag at build time.
+func markReleaseBuild(t *testing.T) {
+	t.Helper()
+	orig := ReleaseBuild
+	ReleaseBuild = "true"
+	t.Cleanup(func() { ReleaseBuild = orig })
+}

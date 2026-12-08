@@ -128,12 +128,23 @@ func parseNumericID(s string) (int, bool) {
 	return n, true
 }
 
-// IsReleaseBuild reports whether version is a clean tagged release such as
-// v1.2.3 or v1.2.3-rc.1, as published by hack/release-build.sh. Local builds
-// carry "dev", a bare commit hash, or a git-describe suffix such as
-// "v1.2.3-14-gabc1234" (with "-dirty" appended for uncommitted changes);
-// those are not release builds.
+// ReleaseBuild marks binaries produced by the release pipeline. It is set
+// to "true" via -ldflags by hack/release-build.sh and stays empty for make
+// build and plain go build output, so no locally built binary can pose as a
+// published release: building a clean tag with make build yields the same
+// version string as the release, and only the stamp tells them apart.
+var ReleaseBuild string
+
+// IsReleaseBuild reports whether the running binary is a published release:
+// stamped by the release pipeline (ReleaseBuild) and carrying a clean tagged
+// version such as v1.2.3 or v1.2.3-rc.1. Everything else is a development
+// build: local builds lack the stamp, and carry "dev", a bare commit hash,
+// or a git-describe suffix such as "v1.2.3-14-gabc1234" (with "-dirty"
+// appended for uncommitted changes).
 func IsReleaseBuild(version string) bool {
+	if ReleaseBuild != "true" {
+		return false
+	}
 	trimmed := strings.TrimSpace(version)
 	if !strings.HasPrefix(trimmed, "v") {
 		return false

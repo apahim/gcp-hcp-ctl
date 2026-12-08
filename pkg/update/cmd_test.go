@@ -16,6 +16,7 @@ type failingReader struct{ err error }
 func (r failingReader) Read(_ []byte) (int, error) { return 0, r.err }
 
 func TestUpdateCmdAlreadyUpToDate(t *testing.T) {
+	markReleaseBuild(t)
 	server, _, _ := newFakeGitHub(t, "v0.2.0", nil)
 	cmd := newUpdateCmd("v0.2.0", NewClient(WithBaseURL(server.URL)))
 	var out bytes.Buffer
@@ -32,6 +33,7 @@ func TestUpdateCmdAlreadyUpToDate(t *testing.T) {
 }
 
 func TestUpdateCmdCheckOnly(t *testing.T) {
+	markReleaseBuild(t)
 	assets := releaseAssets(t, []byte("new-binary"))
 	server, _, _ := newFakeGitHub(t, "v0.2.0", assets)
 	exe := fakeExecutable(t, "old-binary")
@@ -53,6 +55,7 @@ func TestUpdateCmdCheckOnly(t *testing.T) {
 }
 
 func TestUpdateCmdUpdatesWithYes(t *testing.T) {
+	markReleaseBuild(t)
 	assets := releaseAssets(t, []byte("new-binary"))
 	server, _, _ := newFakeGitHub(t, "v0.2.0", assets)
 	exe := fakeExecutable(t, "old-binary")
@@ -80,6 +83,7 @@ func TestUpdateCmdUpdatesWithYes(t *testing.T) {
 }
 
 func TestUpdateCmdPromptAccepted(t *testing.T) {
+	markReleaseBuild(t)
 	assets := releaseAssets(t, []byte("new-binary"))
 	server, _, _ := newFakeGitHub(t, "v0.2.0", assets)
 	exe := fakeExecutable(t, "old-binary")
@@ -99,6 +103,7 @@ func TestUpdateCmdPromptAccepted(t *testing.T) {
 }
 
 func TestUpdateCmdPromptDeclined(t *testing.T) {
+	markReleaseBuild(t)
 	assets := releaseAssets(t, []byte("new-binary"))
 	server, _, _ := newFakeGitHub(t, "v0.2.0", assets)
 	exe := fakeExecutable(t, "old-binary")
@@ -121,6 +126,7 @@ func TestUpdateCmdPromptDeclined(t *testing.T) {
 }
 
 func TestUpdateCmdPromptEofAborts(t *testing.T) {
+	markReleaseBuild(t)
 	assets := releaseAssets(t, []byte("new-binary"))
 	server, _, _ := newFakeGitHub(t, "v0.2.0", assets)
 	exe := fakeExecutable(t, "old-binary")
@@ -142,6 +148,7 @@ func TestUpdateCmdPromptEofAborts(t *testing.T) {
 // Affirmative input followed by EOF (without a trailing newline) must still
 // be accepted.
 func TestUpdateCmdPromptAcceptedWithoutNewline(t *testing.T) {
+	markReleaseBuild(t)
 	assets := releaseAssets(t, []byte("new-binary"))
 	server, _, _ := newFakeGitHub(t, "v0.2.0", assets)
 	exe := fakeExecutable(t, "old-binary")
@@ -164,6 +171,7 @@ func TestUpdateCmdPromptAcceptedWithoutNewline(t *testing.T) {
 
 // A stdin I/O failure must surface as an error, not a polite decline.
 func TestUpdateCmdPromptInputError(t *testing.T) {
+	markReleaseBuild(t)
 	assets := releaseAssets(t, []byte("new-binary"))
 	server, _, _ := newFakeGitHub(t, "v0.2.0", assets)
 	exe := fakeExecutable(t, "old-binary")
@@ -206,6 +214,41 @@ func TestUpdateCmdDevBuildRequiresForce(t *testing.T) {
 	cmd = newUpdateCmd("dev", NewClient(WithBaseURL(server.URL)))
 	var out bytes.Buffer
 	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"--yes", "--force"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("Execute with --force: %v", err)
+	}
+	got, err = os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "new-binary" {
+		t.Errorf("executable content = %q, want the new binary", got)
+	}
+}
+
+// A local build at a clean release tag parses as a release version but
+// lacks the release-pipeline stamp; it must not be replaced without
+// --force, even though a newer release exists.
+func TestUpdateCmdUnstampedTagRequiresForce(t *testing.T) {
+	assets := releaseAssets(t, []byte("new-binary"))
+	server, _, _ := newFakeGitHub(t, "v0.2.0", assets)
+	exe := fakeExecutable(t, "old-binary")
+
+	cmd := newUpdateCmd("v0.1.0", NewClient(WithBaseURL(server.URL)))
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetArgs([]string{"--yes"})
+	err := cmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), "--force") {
+		t.Fatalf("error = %v, want an unstamped-build refusal mentioning --force", err)
+	}
+	got, _ := os.ReadFile(exe)
+	if string(got) != "old-binary" {
+		t.Error("an unstamped local build was replaced without --force")
+	}
+
+	cmd = newUpdateCmd("v0.1.0", NewClient(WithBaseURL(server.URL)))
+	cmd.SetOut(&bytes.Buffer{})
 	cmd.SetArgs([]string{"--yes", "--force"})
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("Execute with --force: %v", err)
