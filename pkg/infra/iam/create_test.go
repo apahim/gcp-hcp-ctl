@@ -268,7 +268,7 @@ func TestGenerateInfraID(t *testing.T) {
 // or network work.
 func TestNewCreateCommandIDSources(t *testing.T) {
 	newCmd := func() *cobra.Command {
-		return newCreateCommand(&config.Config{}, &fakeOIDCResolver{err: errors.New("unreachable")})
+		return newCreateCommand(&config.Config{Environment: "integration"}, &fakeOIDCResolver{err: errors.New("unreachable")})
 	}
 
 	t.Run("When both an infra ID and cluster name are given it should refuse", func(t *testing.T) {
@@ -303,10 +303,13 @@ func TestNewCreateCommandIDSources(t *testing.T) {
 
 func TestCreateDryRun(t *testing.T) {
 	for _, tc := range []struct {
-		name, format            string
+		name, format, version   string
 		blocked, existingOutput bool
 	}{
 		{name: "text ready", format: "text"},
+		{name: "text stream", format: "text", version: "5.0"},
+		{name: "JSON stream", format: "json", version: "5.0"},
+		{name: "YAML stream", format: "yaml", version: "5.0"},
 		{name: "text blocked preserves receipt", format: "text", blocked: true, existingOutput: true},
 		{name: "JSON ready preserves receipt", format: "json", existingOutput: true},
 		{name: "JSON blocked", format: "json", blocked: true},
@@ -331,9 +334,13 @@ func TestCreateDryRun(t *testing.T) {
 				}
 			}
 			inputs := previewInputs()
+			requested := inputs.Version
+			if tc.version != "" {
+				requested = tc.version
+			}
 			opts := &CreateOptions{
 				ProjectID: inputs.ProjectID, InfraID: inputs.InfraID,
-				Version: inputs.Version, ChannelGroup: inputs.ChannelGroup,
+				Version: requested, ChannelGroup: inputs.ChannelGroup,
 				OIDCIssuerURL: inputs.OIDCIssuerURL, OutputFile: path, DryRun: true,
 			}
 			cmd := &cobra.Command{}
@@ -355,7 +362,7 @@ func TestCreateDryRun(t *testing.T) {
 				if tc.blocked {
 					status = "BLOCKED"
 				}
-				if !strings.Contains(out.String(), "Plan fingerprint: sha256:") || !strings.Contains(out.String(), "Preflight: "+status) || !strings.Contains(out.String(), "Nothing has been created yet.") {
+				if !strings.Contains(out.String(), "Version: "+inputs.Version+" (channel group: stable)") || !strings.Contains(out.String(), "Plan fingerprint: sha256:") || !strings.Contains(out.String(), "Preflight: "+status) || !strings.Contains(out.String(), "Nothing has been created yet.") {
 					t.Fatalf("missing plan or preflight findings:\n%s", out.String())
 				}
 			} else {
@@ -370,7 +377,7 @@ func TestCreateDryRun(t *testing.T) {
 				if err := json.Unmarshal(body, &preview); err != nil {
 					t.Fatalf("invalid preview: %v\n%s", err, body)
 				}
-				if preview.Ready == tc.blocked || preview.Plan == nil || preview.Plan.InfraID != inputs.InfraID || preview.ContractDigest == "" || preview.Fingerprint == "" {
+				if preview.Version != inputs.Version || preview.Ready == tc.blocked || preview.Plan == nil || preview.Plan.InfraID != inputs.InfraID || preview.ContractDigest == "" || preview.Fingerprint == "" {
 					t.Fatalf("unexpected preview: %+v", preview)
 				}
 			}
@@ -396,12 +403,16 @@ func TestCreateDryRun(t *testing.T) {
 }
 
 func TestCreateWithoutDryRun(t *testing.T) {
-	for _, blocked := range []bool{false, true} {
-		name := "ready creates resources"
-		if blocked {
-			name = "blocked writes receipt without creating resources"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, version string
+		blocked       bool
+	}{
+		{name: "exact ready creates resources", version: "5.0.2"},
+		{name: "exact blocked writes receipt", version: "5.0.2", blocked: true},
+		{name: "minor ready creates resources", version: "5.0"},
+		{name: "minor blocked writes receipt", version: "5.0", blocked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			server, _ := previewCatalog(t, false)
 			client, err := platformapi.NewClientForTest(server.URL, "test-project")
 			if err != nil {
@@ -409,13 +420,13 @@ func TestCreateWithoutDryRun(t *testing.T) {
 			}
 			cloud := newFakeApplyCloud(t)
 			services := fakeServiceChecker{}
-			if blocked {
+			if tc.blocked {
 				services.err = errors.New("required service is disabled")
 			}
 			inputs := previewInputs()
 			opts := &CreateOptions{
 				ProjectID: inputs.ProjectID, InfraID: inputs.InfraID,
-				Version: inputs.Version, ChannelGroup: inputs.ChannelGroup,
+				Version: tc.version, ChannelGroup: inputs.ChannelGroup,
 				OIDCIssuerURL: inputs.OIDCIssuerURL, OutputFile: filepath.Join(t.TempDir(), "iam.json"),
 			}
 			cmd := &cobra.Command{}
@@ -423,7 +434,7 @@ func TestCreateWithoutDryRun(t *testing.T) {
 			cmd.SetOut(io.Discard)
 			cmd.SetErr(io.Discard)
 			err = opts.runWithClients(cmd, cloud, services, client.Versions(), client.WIFConfigTemplates(), logr.Discard())
-			if blocked {
+			if tc.blocked {
 				if err == nil || !strings.Contains(err.Error(), "blocking condition(s)") {
 					t.Fatalf("error = %v, want preflight refusal", err)
 				}
@@ -439,11 +450,11 @@ func TestCreateWithoutDryRun(t *testing.T) {
 				t.Fatal(err)
 			}
 			wantStatus := ReceiptComplete
-			if blocked {
+			if tc.blocked {
 				wantStatus = ReceiptBlocked
 			}
-			if receipt.Status != wantStatus || (len(cloud.createdRoles) > 0) == blocked {
-				t.Fatalf("status = %s, created roles = %v", receipt.Status, cloud.createdRoles)
+			if receipt.Version != inputs.Version || receipt.Status != wantStatus || (len(cloud.createdRoles) > 0) == tc.blocked {
+				t.Fatalf("version = %q, status = %s, created roles = %v", receipt.Version, receipt.Status, cloud.createdRoles)
 			}
 		})
 	}
@@ -460,5 +471,42 @@ func TestCreateDryRunRequiresVersion(t *testing.T) {
 	}
 	if resolver.calls != 0 {
 		t.Fatalf("unexpected discovery: %d calls", resolver.calls)
+	}
+}
+
+func TestCreateVersionPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name, environment, version string
+		reject                     bool
+	}{
+		{name: "production minor", environment: "production", version: "5.0"},
+		{name: "default minor", version: "5.0"},
+		{name: "default rejects patch", version: "5.0.2", reject: true},
+		{name: "production rejects patch", environment: "production", version: "5.0.2", reject: true},
+		{name: "production rejects prerelease", environment: "prod", version: "5.1.0-ec.3", reject: true},
+		{name: "production alias rejects patch", environment: " PRD ", version: "5.0.2", reject: true},
+		{name: "production rejects malformed minor", environment: "production", version: "05.0", reject: true},
+		{name: "stage patch", environment: "stage", version: "5.0.2"},
+		{name: "integration prerelease", environment: "integration", version: "5.1.0-ec.3"},
+		{name: "CI nightly", environment: "run.platform-ci", version: "5.0.0-0.nightly-2026-12-09-010000"},
+		{name: "development patch", environment: "dev", version: "5.0.2"},
+		{name: "non-production minor", environment: "integration", version: "5.0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resolver := &fakeOIDCResolver{err: errors.New("discovery reached")}
+			cmd := newCreateCommand(&config.Config{Environment: tc.environment}, resolver)
+			cmd.Flags().String("project", "test-project", "")
+			cmd.SetOut(io.Discard)
+			cmd.SetErr(io.Discard)
+			cmd.SetArgs([]string{"abc", "--version", tc.version})
+			err := cmd.Execute()
+			if tc.reject {
+				if err == nil || !strings.Contains(err.Error(), "must be major.minor") || resolver.calls != 0 {
+					t.Fatalf("error = %v, discovery calls = %d, want policy refusal before discovery", err, resolver.calls)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "discovery reached") || resolver.calls != 1 {
+				t.Fatalf("error = %v, discovery calls = %d, want policy accepted", err, resolver.calls)
+			}
+		})
 	}
 }

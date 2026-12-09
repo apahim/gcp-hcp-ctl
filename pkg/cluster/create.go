@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/config"
@@ -17,7 +16,6 @@ import (
 	gcpv1 "github.com/openshift-online/gecko/platform-api/api/public/v1"
 	"github.com/spf13/cobra"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	utilversion "k8s.io/apimachinery/pkg/util/version"
 )
 
 const maxInfraIDLength = 12
@@ -25,8 +23,6 @@ const maxInfraIDLength = 12
 // validInfraIDPattern matches the platform API's IAM validation of the
 // installation identifier: no trailing hyphen, at most twelve characters.
 var validInfraIDPattern = regexp.MustCompile(`^[a-z]([-a-z0-9]{0,10}[a-z0-9])?$`)
-
-var minorVersionPattern = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 
 func validateInfraID(id string) error {
 	if len(id) > maxInfraIDLength {
@@ -121,7 +117,7 @@ func (o *createOptions) run(cmd *cobra.Command, clusterName string) error {
 		return fmt.Errorf("--version is required (e.g. --version 5.0)")
 	}
 	environment, _ := cmd.Flags().GetString("environment")
-	if config.IsProductionEnvironment(environment) && !minorVersionPattern.MatchString(o.version) {
+	if config.IsProductionEnvironment(environment) && !platformapi.IsMinorVersion(o.version) {
 		return fmt.Errorf("--version must be major.minor (e.g. 5.0); control-plane patch versions are managed by the platform")
 	}
 	if o.channelGroup == "" {
@@ -197,29 +193,8 @@ func validateVersion(ctx context.Context, versions platformapi.VersionInterface,
 		return fmt.Errorf("validating version %q: %w", version, err)
 	}
 
-	minor := minorVersionPattern.MatchString(version)
-	supported := false
-	for _, release := range catalog.Items {
-		candidate := release.Name
-		if minor {
-			parsed, err := utilversion.ParseSemantic(candidate)
-			if err != nil {
-				continue
-			}
-			candidate = fmt.Sprintf("%d.%d", parsed.Major(), parsed.Minor())
-		}
-		if candidate != version {
-			continue
-		}
-		supported = true
-		if slices.Contains(release.Spec.ChannelGroups, channelGroup) {
-			return nil
-		}
-	}
-	if !supported {
-		return fmt.Errorf("version %q is not supported", version)
-	}
-	return fmt.Errorf("version %q is not available in channel group %q", version, channelGroup)
+	_, err = platformapi.SelectVersion(catalog.Items, version, channelGroup)
+	return err
 }
 
 func decorateCreateError(err error) error {

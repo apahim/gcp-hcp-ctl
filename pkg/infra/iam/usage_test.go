@@ -45,6 +45,11 @@ func TestIAMUsageErrorsExitTwo(t *testing.T) {
 			wantIn: "--version is required",
 		},
 		{
+			name:   "production create with exact version",
+			args:   []string{"create", "abc", "--version", "5.0.2", "--project", "test-project"},
+			wantIn: "must be major.minor",
+		},
+		{
 			name:   "update without a version",
 			args:   []string{"update", "my-cluster", "--project", "test-project"},
 			wantIn: "--version is required",
