@@ -42,11 +42,12 @@ func TestVerbosityHelp(t *testing.T) {
 
 func TestVerbosityConfiguration(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		file string
-		env  string
-		args []string
-		want int
+		name      string
+		file      string
+		env       string
+		legacyEnv bool
+		args      []string
+		want      int
 	}{
 		{name: "default"},
 		{name: "file six", file: "verbosity: 6\n", want: 6},
@@ -59,16 +60,24 @@ func TestVerbosityConfiguration(t *testing.T) {
 		{name: "flag zero overrides invalid env", env: "secret-not-an-integer", args: []string{"--v=0"}},
 		{name: "flag six overrides invalid env", env: "secret-not-an-integer", args: []string{"--v=6"}, want: 6},
 		{name: "flag overrides negative env", env: "-1", args: []string{"--v=6"}, want: 6},
+		{name: "legacy env name", legacyEnv: true, env: "6", want: 6},
+		{name: "flag overrides legacy env", legacyEnv: true, env: "0", args: []string{"--v=6"}, want: 6},
+		{name: "flag zero overrides legacy env", legacyEnv: true, env: "6", args: []string{"--v=0"}},
+		{name: "flag overrides invalid legacy env", legacyEnv: true, env: "secret-not-an-integer", args: []string{"--v=0"}},
 		{name: "short equals", args: []string{"-v=6"}, want: 6},
 		{name: "short attached", args: []string{"-v6"}, want: 6},
 		{name: "short separate", args: []string{"-v", "6"}, want: 6},
 		{name: "long separate", args: []string{"--v", "6"}, want: 6},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for _, name := range []string{"OSD_PROJECT", "OSD_REGION", "GCPHCPCTL_PROJECT", "GCPHCPCTL_REGION"} {
+			for _, name := range []string{"OSD_PROJECT", "OSD_REGION", "GCPHCPCTL_PROJECT", "GCPHCPCTL_REGION", "OSD_VERBOSITY", "GCPHCPCTL_VERBOSITY"} {
 				t.Setenv(name, "")
 			}
-			t.Setenv("OSD_VERBOSITY", tc.env)
+			if tc.legacyEnv {
+				t.Setenv("GCPHCPCTL_VERBOSITY", tc.env)
+			} else {
+				t.Setenv("OSD_VERBOSITY", tc.env)
+			}
 			path := filepath.Join(t.TempDir(), "config.yaml")
 			if err := os.WriteFile(path, []byte("project: file-project\nregion: file-region\noutput: json\n"+tc.file), 0600); err != nil {
 				t.Fatal(err)
@@ -110,6 +119,7 @@ func TestVerbosityConfiguration(t *testing.T) {
 }
 
 func TestVerbosityInvalidEnvironment(t *testing.T) {
+	t.Setenv("GCPHCPCTL_VERBOSITY", "")
 	t.Setenv("OSD_VERBOSITY", "secret-not-an-integer")
 	root := newRootCmd()
 	root.AddCommand(&cobra.Command{Use: "probe", Run: func(*cobra.Command, []string) {
@@ -169,6 +179,7 @@ func TestVerbosityRejectsInvalidInputBeforeHTTP(t *testing.T) {
 		{name: "overflow file", file: "verbosity: 999999999999999999999999999999\n", want: "parsing config"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GCPHCPCTL_VERBOSITY", "")
 			t.Setenv("OSD_VERBOSITY", tc.env)
 			path := filepath.Join(t.TempDir(), "config.yaml")
 			if err := os.WriteFile(path, []byte(tc.file), 0600); err != nil {
@@ -251,6 +262,7 @@ func TestVerbosityHTTPInvocationIsolation(t *testing.T) {
 		{name: "environment zero overrides file", env: "0", file: "verbosity: 6\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GCPHCPCTL_VERBOSITY", "")
 			t.Setenv("OSD_VERBOSITY", tc.env)
 			var out, stderr bytes.Buffer
 			root := newRootCmd()
@@ -336,6 +348,10 @@ func TestVerbosityHTTPInvocationIsolation(t *testing.T) {
 // TestFlagDefaultsHonorLegacyEnvNames guards the OSD_* -> GCPHCPCTL_* fallback
 // behind the --project/--region flag defaults of the standalone ops binary.
 func TestFlagDefaultsHonorLegacyEnvNames(t *testing.T) {
+	// Clear the new names so inherited shell values cannot outrank the legacy
+	// variables under test.
+	t.Setenv("OSD_PROJECT", "")
+	t.Setenv("OSD_REGION", "")
 	t.Setenv("GCPHCPCTL_PROJECT", "legacy-project")
 	t.Setenv("GCPHCPCTL_REGION", "legacy-region")
 	root := newRootCmd()
@@ -401,6 +417,9 @@ func assertProgressiveTrace(t *testing.T, trace string, level int) {
 }
 
 func TestFreshInvocationPreservesOtherFlagPrecedence(t *testing.T) {
+	t.Setenv("GCPHCPCTL_PROJECT", "")
+	t.Setenv("GCPHCPCTL_REGION", "")
+	t.Setenv("GCPHCPCTL_VERBOSITY", "")
 	t.Setenv("OSD_PROJECT", "env-project")
 	t.Setenv("OSD_REGION", "env-region")
 	t.Setenv("OSD_VERBOSITY", "")

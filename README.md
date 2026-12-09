@@ -14,6 +14,13 @@ Part of the [GCP HCP](https://github.com/openshift-online/gcp-hcp) project. See 
 > cannot self-update across the rename because release assets switched from
 > `gcphcpctl_*` to `osd_*`, so download the new `osd` binary once from the
 > [releases page](https://github.com/openshift-online/gcp-hcp-ctl/releases).
+>
+> Kubeconfigs written by `gcphcpctl cluster login` store the old binary name in
+> their exec credential (`gcphcpctl auth token ...`), so kubectl authentication
+> breaks once `gcphcpctl` is removed from PATH. Before removing the old binary,
+> re-run `osd cluster login <cluster>` for every cluster you log in to — with
+> `--kubeconfig <path>` for kubeconfigs outside the default location — which
+> rewrites the stored exec command to `osd auth token`.
 
 ## Quick Start
 

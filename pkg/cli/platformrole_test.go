@@ -21,7 +21,7 @@ func TestPlatformRoleRootConfiguration(t *testing.T) {
 		for _, project := range []string{"project-a", "project-b"} {
 			for _, verb := range []string{"list", "get"} {
 				t.Run(source+project+verb, func(t *testing.T) {
-					for _, name := range []string{"OSD_PROJECT", "OSD_API_ENDPOINT", "OSD_REGION", "OSD_ENVIRONMENT", "GCPHCPCTL_PROJECT", "GCPHCPCTL_API_ENDPOINT", "GCPHCPCTL_REGION", "GCPHCPCTL_ENVIRONMENT"} {
+					for _, name := range []string{"OSD_PROJECT", "OSD_API_ENDPOINT", "OSD_REGION", "OSD_ENVIRONMENT", "OSD_VERBOSITY", "GCPHCPCTL_PROJECT", "GCPHCPCTL_API_ENDPOINT", "GCPHCPCTL_REGION", "GCPHCPCTL_ENVIRONMENT", "GCPHCPCTL_VERBOSITY"} {
 						t.Setenv(name, "")
 					}
 					calls := 0

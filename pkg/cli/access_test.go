@@ -49,6 +49,9 @@ func TestAccessResolvedConfiguration(t *testing.T) {
 	for _, format := range []string{"json", "yaml"} {
 		for _, override := range []bool{false, true} {
 			t.Run(fmt.Sprint(format, override), func(t *testing.T) {
+				for _, name := range []string{"OSD_PROJECT", "OSD_REGION", "OSD_ENVIRONMENT", "OSD_API_ENDPOINT", "OSD_VERBOSITY", "GCPHCPCTL_PROJECT", "GCPHCPCTL_REGION", "GCPHCPCTL_ENVIRONMENT", "GCPHCPCTL_API_ENDPOINT", "GCPHCPCTL_VERBOSITY"} {
+					t.Setenv(name, "")
+				}
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if r.URL.Path != "/apis/gcp.managed.openshift.io/v1/namespaces/customer/roles" {
 						t.Error(r.URL)

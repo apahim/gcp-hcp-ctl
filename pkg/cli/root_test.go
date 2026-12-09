@@ -37,6 +37,11 @@ func TestConfigCommandUsesFreshState(t *testing.T) {
 	if err := os.WriteFile(configPath, []byte("project: file-project\nregion: us-central1\noutput: json\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	// Clear both generations of the targeting variables so inherited shell
+	// values cannot outrank the file and legacy values under test.
+	for _, name := range []string{"OSD_PROJECT", "OSD_REGION", "GCPHCPCTL_PROJECT", "GCPHCPCTL_REGION"} {
+		t.Setenv(name, "")
+	}
 	t.Setenv("GCPHCPCTL_PROJECT", "env-project")
 	var output bytes.Buffer
 	root := newRootCmd()
@@ -164,7 +169,11 @@ func TestVerbosityConfiguration(t *testing.T) {
 		{name: "long separate", args: []string{"--v", "6"}, want: 6},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// Clear both generations so an inherited legacy value cannot leak
+			// through the fallback when the case's value is empty.
+			t.Setenv("GCPHCPCTL_VERBOSITY", "")
 			if tc.legacyEnv {
+				t.Setenv("OSD_VERBOSITY", "")
 				t.Setenv("GCPHCPCTL_VERBOSITY", tc.env)
 			} else {
 				t.Setenv("OSD_VERBOSITY", tc.env)
@@ -199,6 +208,7 @@ func TestVerbosityConfiguration(t *testing.T) {
 }
 
 func TestVerbosityInvalidEnvironment(t *testing.T) {
+	t.Setenv("GCPHCPCTL_VERBOSITY", "")
 	t.Setenv("OSD_VERBOSITY", "secret-not-an-integer")
 	root := newRootCmd()
 	root.SetArgs([]string{"config", "--config", filepath.Join(t.TempDir(), "missing.yaml")})
@@ -258,6 +268,7 @@ func TestVerbosityRejectsInvalidInputBeforeHTTP(t *testing.T) {
 		{name: "overflow file", file: "verbosity: 999999999999999999999999999999\n", want: "parsing config"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GCPHCPCTL_VERBOSITY", "")
 			t.Setenv("OSD_VERBOSITY", tc.env)
 			path := filepath.Join(t.TempDir(), "config.yaml")
 			if err := os.WriteFile(path, []byte(tc.file), 0600); err != nil {
@@ -339,6 +350,7 @@ func TestVerbosityHTTPInvocationIsolation(t *testing.T) {
 		{name: "environment zero overrides file", env: "0", file: "verbosity: 6\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GCPHCPCTL_VERBOSITY", "")
 			t.Setenv("OSD_VERBOSITY", tc.env)
 			var out, stderr bytes.Buffer
 			root := newRootCmd()
