@@ -907,7 +907,7 @@ From macOS or Linux, build Linux, macOS, and Windows binaries for both AMD64 and
 ARM64 from an existing tag:
 
 ```bash
-./hack/release-build.sh v0.0.5
+./hack/release-build.sh v0.1.0
 ```
 
 The helper builds the exact tagged source in a temporary directory without
@@ -916,7 +916,7 @@ or `sha256sum`. It ignores inherited Go build flags, workspace overrides, and
 the personal Go environment file, and pins the compiler to the Go version in
 the tagged `go.mod` (Go may download that toolchain). It writes four `.tar.gz`
 archives, two Windows `.zip` archives, and a SHA256 checksum file under
-`bin/releases/v0.0.5/`. Each archive contains only the generated executable
+`bin/releases/v0.1.0/`. Each archive contains only the generated executable
 (`osd` or `osd.exe`); local CLI configuration and authentication files
 are not copied. Go is cross-compiling: Linux and Windows executables must
 be tested on their respective operating systems. Archives are created in a
@@ -928,15 +928,21 @@ packages or checksum file.
 Attach the files to the existing GitHub Release:
 
 ```bash
-gh release upload v0.0.5 \
-  bin/releases/v0.0.5/osd_{linux,mac}_{amd64,arm64}.tar.gz \
-  bin/releases/v0.0.5/osd_windows_{amd64,arm64}.zip \
-  bin/releases/v0.0.5/osd_v0.0.5_SHA256SUMS \
+gh release upload v0.1.0 \
+  bin/releases/v0.1.0/osd_{linux,mac}_{amd64,arm64}.tar.gz \
+  bin/releases/v0.1.0/osd_windows_{amd64,arm64}.zip \
+  bin/releases/v0.1.0/osd_v0.1.0_SHA256SUMS \
   --repo openshift-online/gcp-hcp-ctl
 ```
 
 Use the desired release tag in both commands. Building does not create or push
 tags or upload files, and you can keep an existing release and tag.
+
+Tags from before the rename keep their historical names: building one produces
+`gcphcpctl_*` archives and a `gcphcpctl_<tag>_SHA256SUMS` checksum file (the
+helper prints a notice when it does this), and each archive contains the
+`gcphcpctl`/`gcphcpctl.exe` executable. Substitute those filenames, and the
+matching executable description, when uploading a rebuild of a pre-rename tag.
 
 ### Prerequisites
 
