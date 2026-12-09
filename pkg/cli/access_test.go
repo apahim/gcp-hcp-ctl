@@ -96,9 +96,9 @@ func TestAccessResolvedConfiguration(t *testing.T) {
 }
 
 func TestAccessV2WithoutGlobalEndpointDoesNotSendRequest(t *testing.T) {
-	t.Setenv("GCPHCPCTL_API_ENDPOINT", "")
-	t.Setenv("GCPHCPCTL_REGION", "")
-	t.Setenv("GCPHCPCTL_ENVIRONMENT", "")
+	for _, name := range []string{"OSD_API_ENDPOINT", "OSD_REGION", "OSD_ENVIRONMENT", "GCPHCPCTL_API_ENDPOINT", "GCPHCPCTL_REGION", "GCPHCPCTL_ENVIRONMENT"} {
+		t.Setenv(name, "")
+	}
 	configPath := filepath.Join(t.TempDir(), "config.yaml")
 	if err := os.WriteFile(configPath, []byte("project: customer\nregion: us-east4\nenvironment: integration\n"), 0600); err != nil {
 		t.Fatal(err)

@@ -18,7 +18,7 @@ fi
 repo_root=$(git rev-parse --show-toplevel)
 release_commit=$(git rev-parse --verify "refs/tags/${release_tag}^{commit}")
 release_dir="$repo_root/bin/releases/$release_tag"
-build_dir=$(mktemp -d "${TMPDIR:-/tmp}/gcphcpctl-release.XXXXXX")
+build_dir=$(mktemp -d "${TMPDIR:-/tmp}/osd-release.XXXXXX")
 staging_dir=
 trap 'rm -rf "$build_dir"; if [[ -n "$staging_dir" ]]; then rm -rf "$staging_dir"; fi' EXIT
 mkdir -p "$build_dir/source" "$repo_root/bin/releases"
@@ -46,9 +46,9 @@ for target_os in linux darwin windows; do
         archive_os=mac
     fi
     for target_arch in amd64 arm64; do
-        binary=gcphcpctl
+        binary=osd
         if [[ "$target_os" == windows ]]; then
-            binary=gcphcpctl.exe
+            binary=osd.exe
         fi
         platform_dir="$build_dir/${target_os}_${target_arch}"
         mkdir -p "$platform_dir"
@@ -60,9 +60,9 @@ for target_os in linux darwin windows; do
                 GOENV=off GOFLAGS= GOWORK=off GOTOOLCHAIN="go$go_version" \
                 CGO_ENABLED=0 GOOS="$target_os" GOARCH="$target_arch" \
                 go build -mod=readonly -trimpath -buildvcs=false -ldflags "$ldflags" \
-                -o "$platform_dir/$binary" ./cmd/gcphcpctl
+                -o "$platform_dir/$binary" ./cmd/osd
         )
-        archive="gcphcpctl_${archive_os}_${target_arch}"
+        archive="osd_${archive_os}_${target_arch}"
         if [[ "$target_os" == windows ]]; then
             archive+=.zip
             zip -q -j -X "$staging_dir/$archive" "$platform_dir/$binary"
@@ -80,7 +80,7 @@ done
         sha256sum "${release_files[@]}"
     else
         shasum -a 256 "${release_files[@]}"
-    fi > "gcphcpctl_${release_tag}_SHA256SUMS"
+    fi > "osd_${release_tag}_SHA256SUMS"
 )
 
 # Replace the output only after all builds succeed; preserve previous contents.
