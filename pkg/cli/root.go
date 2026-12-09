@@ -18,6 +18,7 @@ import (
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/regions"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/role"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/rolebinding"
+	"github.com/openshift-online/gcp-hcp-ctl/pkg/update"
 	versions "github.com/openshift-online/gcp-hcp-ctl/pkg/version"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/wifconfigtemplate"
 
@@ -46,7 +47,11 @@ Configuration priority: CLI flags > environment variables > config file (~/.gcph
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
-			return loadConfig(cmd, configPath, cfg)
+			if err := loadConfig(cmd, configPath, cfg); err != nil {
+				return err
+			}
+			maybeWarnOutdated(cmd, cfg)
+			return nil
 		},
 	}
 
@@ -90,6 +95,7 @@ Configuration priority: CLI flags > environment variables > config file (~/.gcph
 		nodepool.NewNodePoolCmd(cfg),
 		regions.NewRegionsCmd(),
 		versions.NewVersionCmd(),
+		update.NewUpdateCmd(version),
 		newVersionCmd(),
 		newCompletionCmd(root),
 	)

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -448,4 +449,111 @@ func TestFromEnvironmentIgnoresRemovedVerbose(t *testing.T) {
 	if err != nil || cfg.Verbosity != 0 || cfg.verbositySet {
 		t.Errorf("removed environment variable must not enable tracing: %+v, %v", cfg, err)
 	}
+}
+
+func TestLoad_UpdateCheck(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		content string
+		want    *bool
+		wantErr bool
+	}{
+		{name: "disabled", content: "update_check: false\n", want: boolPtr(false)},
+		{name: "enabled", content: "update_check: true\n", want: boolPtr(true)},
+		{name: "absent leaves the check enabled", content: "project: example\n"},
+		{name: "not a boolean", content: "update_check: maybe\n", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(tc.content), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := Load(path)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("expected an invalid update_check error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !boolPtrEqual(cfg.UpdateCheck, tc.want) {
+				t.Errorf("UpdateCheck = %v, want %v", boolPtrString(cfg.UpdateCheck), boolPtrString(tc.want))
+			}
+		})
+	}
+}
+
+func TestFromEnvironmentUpdateCheck(t *testing.T) {
+	for _, tc := range []struct {
+		value   string
+		want    *bool
+		wantErr bool
+	}{
+		{value: "false", want: boolPtr(false)},
+		{value: "0", want: boolPtr(false)},
+		{value: "true", want: boolPtr(true)},
+		{value: "1", want: boolPtr(true)},
+		{value: ""},
+		{value: "nope", wantErr: true},
+		{value: "secret-token\nAuthorization: bearer ***", wantErr: true},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			cfg, err := FromEnvironment(func(name string) string {
+				if name == "GCPHCPCTL_UPDATE_CHECK" {
+					return tc.value
+				}
+				return ""
+			})
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("expected an invalid boolean error")
+				}
+				if want := "GCPHCPCTL_UPDATE_CHECK must be a boolean"; err.Error() != want {
+					t.Errorf("error = %q, want %q", err.Error(), want)
+				}
+				if strings.Contains(err.Error(), tc.value) {
+					t.Errorf("error leaks the invalid environment value: %q", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !boolPtrEqual(cfg.UpdateCheck, tc.want) {
+				t.Errorf("UpdateCheck = %s, want %s", boolPtrString(cfg.UpdateCheck), boolPtrString(tc.want))
+			}
+		})
+	}
+}
+
+func TestResolveUpdateCheck(t *testing.T) {
+	disabled := false
+	enabled := true
+	if got := Resolve(Config{}, Config{}, Config{}, false, false).UpdateCheck; got != nil {
+		t.Errorf("default UpdateCheck = %v, want nil", *got)
+	}
+	if got := Resolve(Config{}, Config{}, Config{UpdateCheck: &disabled}, false, false); !boolPtrEqual(got.UpdateCheck, &disabled) {
+		t.Errorf("config file UpdateCheck not honored: %s", boolPtrString(got.UpdateCheck))
+	}
+	if got := Resolve(Config{}, Config{UpdateCheck: &enabled}, Config{UpdateCheck: &disabled}, false, false); !boolPtrEqual(got.UpdateCheck, &enabled) {
+		t.Errorf("environment UpdateCheck did not win over the file: %s", boolPtrString(got.UpdateCheck))
+	}
+}
+
+func boolPtr(value bool) *bool { return &value }
+
+func boolPtrEqual(got, want *bool) bool {
+	if got == nil || want == nil {
+		return got == want
+	}
+	return *got == *want
+}
+
+func boolPtrString(value *bool) string {
+	if value == nil {
+		return "nil"
+	}
+	return fmt.Sprintf("%t", *value)
 }

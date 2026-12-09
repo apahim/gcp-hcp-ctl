@@ -36,6 +36,7 @@ pkg/
 │   ├── companion/    # AI companion (PagerDuty, tools, sessions)
 │   ├── pam/          # Privileged Access Manager commands
 │   └── wf/           # Cloud Workflow management subcommands
+├── update/           # Self-update from GitHub releases; cached outdated-version warning
 ├── gcp/
 │   ├── auditlog/     # Cloud Audit Log client
 │   ├── cloudrun/     # Cloud Run client

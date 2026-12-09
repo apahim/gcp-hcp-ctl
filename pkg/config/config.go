@@ -45,6 +45,9 @@ type Config struct {
 	// variables, or the config file. They take precedence over discovery.
 	APIEndpoint  string `yaml:"api_endpoint,omitempty"`
 	OIDCEndpoint string `yaml:"oidc_endpoint,omitempty"`
+	// UpdateCheck enables or disables the once-daily outdated-version check.
+	// nil leaves the check enabled, the default.
+	UpdateCheck *bool `yaml:"update_check,omitempty"`
 }
 
 // UnmarshalYAML accepts "env" as an alias for the "environment" key so the
@@ -150,6 +153,13 @@ func FromEnvironment(getenv func(string) string) (Config, error) {
 		cfg.Verbosity = verbosity
 		cfg.verbositySet = true
 	}
+	if value := getenv("GCPHCPCTL_UPDATE_CHECK"); value != "" {
+		enabled, err := strconv.ParseBool(value)
+		if err != nil {
+			return Config{}, fmt.Errorf("GCPHCPCTL_UPDATE_CHECK must be a boolean")
+		}
+		cfg.UpdateCheck = &enabled
+	}
 	return cfg, nil
 }
 
@@ -175,6 +185,10 @@ func Resolve(flags, environment, file Config, outputFlagSet, verbosityFlagSet bo
 		OIDCEndpoint: firstNonEmpty(flags.OIDCEndpoint, environment.OIDCEndpoint, file.OIDCEndpoint),
 		Output:       firstNonEmpty(file.Output, "text"),
 		Verbosity:    file.Verbosity,
+		UpdateCheck:  file.UpdateCheck,
+	}
+	if environment.UpdateCheck != nil {
+		resolved.UpdateCheck = environment.UpdateCheck
 	}
 	if environment.Output != "" {
 		resolved.Output = environment.Output
