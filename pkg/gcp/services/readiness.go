@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/gcp/apierror"
 	"google.golang.org/api/cloudbilling/v1"
@@ -46,7 +47,7 @@ func readinessCheck(name, detail string, err error) ReadinessCheck {
 func (r *ReadinessReport) Err() error {
 	var failures []error
 	for _, check := range append([]ReadinessCheck{r.Project, r.Billing}, r.Services...) {
-		if check.Passed {
+		if check.Passed || check.Status == "WARN" || check.Status == "SKIP" || check.Status == "INFO" {
 			continue
 		}
 		if check.cause != nil {
@@ -54,7 +55,7 @@ func (r *ReadinessReport) Err() error {
 		} else {
 			detail := check.Detail
 			if check.Fix != "" {
-				detail += "\n  Run: " + check.Fix
+				detail += "\n\n    " + check.Fix
 			}
 			failures = append(failures, errors.New(detail))
 		}
@@ -92,6 +93,23 @@ func (c *Client) CheckReadinessReport(ctx context.Context, opts ...option.Client
 	case err != nil:
 		report.Project = readinessCheck("Project status", "", apierror.Wrap("cannot verify project status", err))
 		report.Project.Status = "WARN"
+		report.Project.Passed = true
+		// Strip Fix from Detail to put gcloud on its own line
+		errDetail := report.Project.Detail
+		if report.Project.Error != nil && report.Project.Error.Fix != "" {
+			errDetail = report.Project.Error.Message
+			if report.Project.Error.Reason == "SERVICE_DISABLED" {
+				errDetail = report.Project.Error.Service + " is disabled for " + report.Project.Error.Consumer + " (HTTP " + fmt.Sprintf("%d", report.Project.Error.Code) + ")"
+			} else if report.Project.Error.Message != "" {
+				errDetail = report.Project.Error.Message + " (HTTP " + fmt.Sprintf("%d", report.Project.Error.Code) + ")"
+			}
+		}
+		fixPart := ""
+		if report.Project.Error != nil && report.Project.Error.Fix != "" {
+			fixPart = "\n\nIf you have permission, you can enable it with:\n\n    " + report.Project.Error.Fix
+		}
+		report.Project.Detail = "We couldn't verify that project '" + c.projectID + "' is ACTIVE - " + errDetail + "." + fixPart + "\n\nThis doesn't mean the project is missing or inactive. Please verify with your GCP administrator that the project exists and is ACTIVE."
+
 	case project.LifecycleState != "ACTIVE":
 		report.Project = readinessCheck("Project status", "", fmt.Errorf("project is not ACTIVE (state %q)", project.LifecycleState))
 	default:
@@ -106,6 +124,21 @@ func (c *Client) CheckReadinessReport(ctx context.Context, opts ...option.Client
 	case err != nil:
 		report.Billing = readinessCheck("Billing", "", apierror.Wrap("cannot verify project billing", err))
 		report.Billing.Status = "WARN"
+		report.Billing.Passed = true
+		errDetail := report.Billing.Detail
+		if report.Billing.Error != nil {
+			if report.Billing.Error.Reason == "SERVICE_DISABLED" && report.Billing.Error.Service != "" {
+				errDetail = report.Billing.Error.Service + " is disabled for " + report.Billing.Error.Consumer + " (HTTP " + fmt.Sprintf("%d", report.Billing.Error.Code) + ")"
+			} else if report.Billing.Error.Message != "" {
+				errDetail = report.Billing.Error.Message + " (HTTP " + fmt.Sprintf("%d", report.Billing.Error.Code) + ")"
+			}
+		}
+		fixPart := ""
+		if report.Billing.Error != nil && report.Billing.Error.Fix != "" {
+			fixPart = "\n\nIf you have permission, you can enable it with:\n\n    " + report.Billing.Error.Fix
+		}
+		report.Billing.Detail = "We couldn't verify billing for project '" + c.projectID + "' - " + errDetail + "." + fixPart + "\n\nThis doesn't mean billing is disabled. Please verify with your billing administrator that billing is enabled for this project."
+
 	case !info.BillingEnabled:
 		report.Billing = readinessCheck("Billing", "", errors.New("billing is not enabled on the project; ask your billing administrator to enable billing"))
 	default:
@@ -114,13 +147,22 @@ func (c *Client) CheckReadinessReport(ctx context.Context, opts ...option.Client
 	checks, err := c.checkServices(ctx, append(append([]string{}, RequiredServices...), "storage.googleapis.com"))
 	report.ServiceLookupSucceeded = err == nil
 	if err != nil {
+		diag := apierror.From(err)
+		errStr := err.Error()
+		// err.Error() already contains Fix on its own line with preamble - use it directly
+		// Just ensure we don't add duplicate period
+		if errStr != "" && !strings.HasSuffix(errStr, ".") && diag != nil && diag.Fix == "" {
+			errStr += "."
+		}
 		for _, name := range RequiredServices {
 			check := readinessCheck(name, "", err)
-			check.Status = "SKIP"
-			check.Detail = name + " state not verified: " + err.Error()
+			check.Status = "WARN"
+			check.Passed = true
+			check.Detail = "We couldn't verify whether '" + name + "' is enabled - Service Usage API unavailable: " + errStr + "\n\nThis doesn't mean it's disabled. Please verify with your GCP administrator that the required APIs are enabled."
+			check.Error = diag
 			report.Services = append(report.Services, check)
 		}
-		report.OptionalServices = []ReadinessCheck{{Name: "storage.googleapis.com", Status: "SKIP", Detail: "storage.googleapis.com state not verified (optional)", Error: apierror.From(err)}}
+		report.OptionalServices = []ReadinessCheck{{Name: "storage.googleapis.com", Status: "WARN", Passed: true, Detail: "We couldn't verify whether 'storage.googleapis.com' is enabled (optional) - Service Usage API unavailable: " + errStr + "\n\nThis doesn't mean it's disabled. Please verify with your GCP administrator if you use the internal image registry.", Error: diag}}
 	} else {
 		report.Services = checks[:len(RequiredServices)]
 		optional := checks[len(RequiredServices)]

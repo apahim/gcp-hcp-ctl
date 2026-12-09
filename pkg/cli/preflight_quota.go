@@ -35,7 +35,8 @@ type quotaSuggestion struct {
 }
 
 func quotaReadFailure(name string, err error) quotaFinding {
-	return quotaFinding{Name: name, Status: "WARN", Detail: err.Error(), Error: apierror.From(err)}
+	detail := "We couldn't verify " + name + " - " + err.Error() + "\n\nThis doesn't mean there is a problem. Please verify with your GCP administrator that you have permission to view this information and that the relevant API is enabled."
+	return quotaFinding{Name: name, Status: "WARN", Detail: detail, Error: apierror.From(err)}
 }
 
 func quotaMetrics(quotas []*compute.Quota, suggestions []quotaSuggestion) []quotaFinding {

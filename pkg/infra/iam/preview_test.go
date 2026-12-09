@@ -514,7 +514,7 @@ func TestPreviewWorkerMissing(t *testing.T) {
 // the enable hint.
 func TestPreviewServicesDisabled(t *testing.T) {
 	server, _ := previewCatalog(t, false)
-	preview, err := runPreview(t, server, baselineCloud(t), fakeServiceChecker{err: errors.New("required Google Cloud services are not enabled in project test-project: dns.googleapis.com\n\n  Run: gcloud services enable dns.googleapis.com --project test-project")})
+	preview, err := runPreview(t, server, baselineCloud(t), fakeServiceChecker{err: errors.New("required Google Cloud services are not enabled in project test-project: dns.googleapis.com\n\n    gcloud services enable dns.googleapis.com --project test-project")})
 	if err != nil {
 		t.Fatal(err)
 	}

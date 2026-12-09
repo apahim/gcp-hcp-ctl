@@ -30,6 +30,7 @@ type preflightOptions struct {
 	iamConfigFile     string
 	networkConfigFile string
 	enableIngress     bool
+	checkIAMCreate    bool
 }
 
 type preflightClientsKey struct{}
@@ -84,10 +85,18 @@ does not need to exist. Neither configuration file is changed. Pass
   gcphcpctl preflight --project PROJECT_ID
   gcphcpctl preflight --project PROJECT_ID --region us-central1 \
     --iam-config-file iam.json --network-config-file network.json
+  gcphcpctl preflight --project PROJECT_ID --check-iam-create  # also verify caller can run 'iam create'
 
 This also reports Compute quota headroom and IAM/DNS usage. Pass --region to
-include regional CPU, disk and address quotas. Low headroom and unreadable quota
-or usage checks produce warnings. Unreadable required checks exit nonzero.
+include regional CPU, disk and address quotas. Low headroom produces warnings.
+If a check cannot be verified due to missing permissions or disabled APIs, it
+is reported as a warning, not a failure - this doesn't mean there is a problem,
+but you should verify with your GCP administrator that the resource is correctly
+configured. Only checks that positively prove a problem (disabled API, missing
+permissions, drift from expected IAM) are reported as failures.
+Caller IAM permissions (cloudresourcemanager.projects.testIamPermissions) are
+only checked with --check-iam-create; they are not needed when IAM is
+provisioned externally (e.g. Terraform) and cluster create consumes existing SAs.
 It does not check physical worker capacity, routing,
 NAT or firewall reachability, and does not reserve capacity.`,
 		Args:         cobra.NoArgs,
@@ -116,6 +125,7 @@ NAT or firewall reachability, and does not reserve capacity.`,
 	cmd.Flags().StringVar(&opts.iamConfigFile, "iam-config-file", "", "Existing IAM configuration in the cluster-create receipt format")
 	cmd.Flags().StringVar(&opts.networkConfigFile, "network-config-file", "", "Existing network configuration in the cluster-create format")
 	cmd.Flags().BoolVar(&opts.enableIngress, "enable-ingress", false, "Check ingress wiring for cluster creation with --enable-ingress")
+	cmd.Flags().BoolVar(&opts.checkIAMCreate, "check-iam-create", false, "Check caller permissions for 'iam create' (requires resourcemanager.projects.testIamPermissions)")
 	return cmd
 }
 
@@ -164,38 +174,54 @@ func (o *preflightOptions) run(cmd *cobra.Command, effective *config.Config) err
 	fmt.Fprintln(cmd.ErrOrStderr(), "Checking project status, billing and required APIs...")
 	readiness, readinessErr := checkReadiness(ctx)
 	report.Readiness = readiness
-	if readinessErr == nil && readiness != nil {
-		readinessErr = readiness.Err()
-	}
-	report.add("Project readiness", readinessErr)
-	if readiness != nil && readinessErr != nil {
-		report.Checks[len(report.Checks)-1].Status = "WARN"
+	if readiness != nil {
+		hasFail := false
+		hasWarn := false
 		for _, check := range append([]services.ReadinessCheck{readiness.Project, readiness.Billing}, readiness.Services...) {
 			if check.Status == "FAIL" {
-				report.Checks[len(report.Checks)-1].Status = "FAIL"
+				hasFail = true
+			} else if check.Status == "WARN" || check.Status == "SKIP" {
+				hasWarn = true
 			}
 		}
+		if hasFail {
+			if readinessErr == nil {
+				readinessErr = readiness.Err()
+			}
+			report.add("Project readiness", readinessErr)
+		} else if hasWarn {
+			detail := "Some checks couldn't be verified - see warnings below. This doesn't mean there is a problem. Please verify with your GCP administrator that the project, billing, and required APIs are correctly configured."
+			report.addWarn("Project readiness", detail, nil)
+		} else {
+			report.add("Project readiness", readinessErr)
+		}
+	} else {
+		report.add("Project readiness", readinessErr)
 	}
-	fmt.Fprintln(cmd.ErrOrStderr(), "Checking caller IAM permissions for resource creation...")
+	// Caller IAM permissions are only for `iam create` — not for base preflight.
+	// Base preflight (no --check-iam-create) must not require cloudresourcemanager
+	// testIamPermissions, which is not needed when IAM is provisioned
+	// externally (e.g. Terraform) and `cluster create` consumes existing SAs.
 	callerCloud := clients.iam
 	var iamClientErr error
 	if callerCloud == nil {
 		callerCloud, iamClientErr = gcpiam.NewClient(ctx, effective.Project)
-		if iamClientErr != nil {
+		if o.checkIAMCreate && iamClientErr != nil {
 			report.add("Caller IAM permissions", iamClientErr)
 		}
 	}
 	clients.iam = callerCloud
-	if callerCloud != nil {
+	if o.checkIAMCreate && callerCloud != nil {
+		fmt.Fprintln(cmd.ErrOrStderr(), "Checking caller IAM permissions for resource creation...")
 		callerCheck := iam.CheckCallerPermissions(ctx, callerCloud)
 		report.CallerPermissions = &callerCheck
-		var callerErr error
-		if len(callerCheck.Blocking) != 0 {
-			callerErr = fmt.Errorf("%s\n%s", strings.Join(callerCheck.Blocking, "; "), callerCheck.Remediation(effective.Project))
-		}
-		report.add("Caller IAM permissions", callerErr)
-		if callerErr != nil && len(callerCheck.Categories) == 0 && (callerCheck.Error == nil || callerCheck.Error.Code != 400) {
-			report.Checks[len(report.Checks)-1].Status = "SKIP"
+		if len(callerCheck.Warnings) != 0 && len(callerCheck.Categories) == 0 {
+			report.addWarn("Caller IAM permissions", callerCheck.Warnings[0], nil)
+		} else if len(callerCheck.Blocking) != 0 {
+			callerErr := fmt.Errorf("%s\n%s", strings.Join(callerCheck.Blocking, "; "), callerCheck.Remediation(effective.Project))
+			report.add("Caller IAM permissions", callerErr)
+		} else {
+			report.add("Caller IAM permissions", nil)
 		}
 	}
 	if proposed != nil {
@@ -208,7 +234,11 @@ func (o *preflightOptions) run(cmd *cobra.Command, effective *config.Config) err
 				err = fmt.Errorf("%d IAM finding(s) require attention", report.IAM.DriftCount())
 			}
 		}
-		report.add("Existing IAM", err)
+		if err != nil && apierror.From(err) != nil {
+			report.addWarn("Existing IAM", "We couldn't verify existing IAM resources - "+err.Error()+"\n\nThis doesn't mean they are incorrect or missing. Please verify with your GCP administrator that the IAM resources match the expected configuration and that you have permission to view them.", err)
+		} else {
+			report.add("Existing IAM", err)
+		}
 		if report.IAM != nil && report.IAM.InSync {
 			fmt.Fprintln(cmd.ErrOrStderr(), "Checking IAM permission support and required APIs...")
 			roles := make([]plan.CustomRole, 0, len(report.IAM.Roles))
@@ -234,12 +264,22 @@ func (o *preflightOptions) run(cmd *cobra.Command, effective *config.Config) err
 			gcp := proposed.Spec.Platform.GCP
 			networkErr = network.Verify(ctx, networkCloud, gcp.Network, gcp.Subnet)
 		}
-		report.add("Existing network", networkErr)
+		if networkErr != nil {
+			diag := apierror.From(networkErr)
+			if diag != nil && diag.Code == 404 {
+				report.add("Existing network", networkErr)
+			} else if diag != nil {
+				report.addWarn("Existing network", "We couldn't verify the existing VPC and subnet - "+networkErr.Error()+"\n\nThis doesn't mean they are missing or incorrect. Please verify with your GCP administrator that the network exists and you have permission to view it.", networkErr)
+			} else {
+				report.add("Existing network", networkErr)
+			}
+		} else {
+			report.add("Existing network", networkErr)
+		}
 	}
 	fmt.Fprintln(cmd.ErrOrStderr(), "Checking quota headroom and IAM/DNS usage...")
 	report.checkQuotas(ctx, effective, clients, iamClientErr)
-	report.observeServices()
-	if callerCloud != nil {
+	if o.checkIAMCreate && callerCloud != nil {
 		identify := clients.identity
 		if identify == nil {
 			identify = callerCloud.CallerIdentity
@@ -260,6 +300,14 @@ func (r *preflightReport) add(name string, err error) {
 		check.Detail = err.Error()
 		check.Error = apierror.From(err)
 		r.Ready = false
+	}
+	r.Checks = append(r.Checks, check)
+}
+
+func (r *preflightReport) addWarn(name, detail string, err error) {
+	check := preflightCheck{Name: name, Passed: true, Status: "WARN", Detail: detail, Error: apierror.From(err)}
+	if detail == "" && err != nil {
+		check.Detail = err.Error()
 	}
 	r.Checks = append(r.Checks, check)
 }
@@ -291,12 +339,32 @@ func (r *preflightReport) write(cmd *cobra.Command) error {
 }
 
 func (r *preflightReport) writeText(cmd *cobra.Command) error {
+	out := cmd.OutOrStdout()
 	var writeErr error
 	failures := 0
 	warnings, skipped, info := 0, 0, 0
+	useColor := output.ColorEnabled(out)
 	write := func(format string, args ...interface{}) {
 		if writeErr == nil {
-			_, writeErr = fmt.Fprintf(cmd.OutOrStdout(), format, args...)
+			_, writeErr = fmt.Fprintf(out, format, args...)
+		}
+	}
+	colorTag := func(tag string) string {
+		if !useColor {
+			return fmt.Sprintf("%-6s", tag)
+		}
+		padded := fmt.Sprintf("%-6s", tag)
+		switch tag {
+		case "OK", "PASS":
+			return "\033[32m" + padded + "\033[0m"
+		case "WARN":
+			return "\033[33m" + padded + "\033[0m"
+		case "SKIP", "INFO":
+			return "\033[33m" + padded + "\033[0m"
+		case "FAIL":
+			return "\033[31m" + padded + "\033[0m"
+		default:
+			return padded
 		}
 	}
 	statusLine := func(tag, detail string) {
@@ -310,7 +378,36 @@ func (r *preflightReport) writeText(cmd *cobra.Command) error {
 		case "INFO":
 			info++
 		}
-		write("  %-6s %s\n", tag, detail)
+		tagStr := colorTag(tag)
+		// Split detail into first line and rest for visual separation
+		if detail == "" {
+			write("  %s\n", tagStr)
+			return
+		}
+		parts := strings.SplitN(detail, "\n", 2)
+		firstLine := strings.TrimSpace(parts[0])
+		write("  %s %s\n", tagStr, firstLine)
+		if len(parts) > 1 {
+			rest := strings.TrimSpace(parts[1])
+			if rest != "" {
+				for _, line := range strings.Split(rest, "\n") {
+					line = strings.TrimSpace(line)
+					if line == "" {
+						write("\n")
+						continue
+					}
+					if strings.HasPrefix(line, "gcloud ") {
+						write("      %s\n", line)
+					} else {
+						write("         %s\n", line)
+					}
+				}
+			}
+		}
+		// Add breathing room after WARN with multi-line exposition
+		if tag == "WARN" && strings.Contains(detail, "doesn't mean") {
+			write("\n")
+		}
 	}
 	checkLine := func(passed bool, detail string) {
 		tag := "OK"
@@ -319,22 +416,26 @@ func (r *preflightReport) writeText(cmd *cobra.Command) error {
 		}
 		statusLine(tag, detail)
 	}
-	write("Project %s\n", r.Project)
+	section := func(title string) {
+		if useColor {
+			write("\n\033[1m%s\033[0m\n", title)
+		} else {
+			write("\n%s\n", title)
+		}
+	}
+	write("%s\n", output.Header(out, fmt.Sprintf("Project %s", r.Project)))
 	if r.Readiness != nil {
 		for _, check := range []services.ReadinessCheck{r.Readiness.Project, r.Readiness.Billing} {
 			statusLine(check.Status, check.Detail)
 		}
-		write("\nRequired Google Cloud APIs\n")
+		section("Required Google Cloud APIs")
 		for _, check := range r.Readiness.Services {
 			statusLine(check.Status, check.Detail)
 		}
-		for _, check := range r.ObservedServices {
-			statusLine(check.Status, check.Detail)
-		}
 		if fix := r.Readiness.ServicesFix(); fix != "" {
-			write("\n  Enable all missing APIs with:\n    %s\n", fix)
+			write("\n  Enable all missing APIs with:\n\n    %s\n", fix)
 		}
-		write("\nOptional Google Cloud APIs\n")
+		section("Optional Google Cloud APIs")
 		for _, check := range r.Readiness.OptionalServices {
 			statusLine(check.Status, check.Detail)
 		}
@@ -346,21 +447,22 @@ func (r *preflightReport) writeText(cmd *cobra.Command) error {
 		}
 	}
 	if r.Quotas != nil {
-		write("\nCompute quota headroom")
-		if r.Quotas.Region != "" {
-			write(" (region: %s)", r.Quotas.Region)
-		}
-		write("\n")
+		section(fmt.Sprintf("Compute quota headroom%s", func() string {
+			if r.Quotas.Region != "" {
+				return fmt.Sprintf(" (region: %s)", r.Quotas.Region)
+			}
+			return ""
+		}()))
 		for _, finding := range r.Quotas.Compute {
 			statusLine(finding.Status, finding.Detail)
 		}
-		write("\nIAM and DNS usage\n")
+		section("IAM and DNS usage")
 		for _, finding := range r.Quotas.Objects {
 			statusLine(finding.Status, finding.Detail)
 		}
 	}
 	if r.CallerPermissions != nil {
-		write("\nCaller IAM permissions\n")
+		section("Caller IAM permissions")
 		if r.Identity != nil {
 			detail := r.Identity.Source
 			if r.Identity.Type != "" {
@@ -383,7 +485,26 @@ func (r *preflightReport) writeText(cmd *cobra.Command) error {
 				}
 				checkLine(category.Passed, detail)
 			}
-			write("%s", r.CallerPermissions.Remediation(r.Project))
+			remediation := r.CallerPermissions.Remediation(r.Project)
+			if remediation != "" {
+				// Ensure gcloud commands in remediation are on own lines
+				for _, line := range strings.Split(remediation, "\n") {
+					line = strings.TrimRight(line, " \n")
+					if line == "" {
+						write("\n")
+						continue
+					}
+					if strings.Contains(strings.TrimSpace(line), "gcloud ") {
+						write("  %s\n", strings.TrimSpace(line))
+					} else {
+						write("%s\n", line)
+					}
+				}
+			}
+		} else if len(r.CallerPermissions.Warnings) > 0 {
+			for _, warning := range r.CallerPermissions.Warnings {
+				statusLine("WARN", warning)
+			}
 		} else {
 			for _, blocking := range r.CallerPermissions.Blocking {
 				status := "SKIP"
@@ -396,7 +517,7 @@ func (r *preflightReport) writeText(cmd *cobra.Command) error {
 	} else {
 		for _, check := range r.Checks {
 			if check.Name == "Caller IAM permissions" {
-				write("\nCaller IAM permissions\n")
+				section("Caller IAM permissions")
 				checkLine(check.Passed, check.Detail)
 			}
 		}
@@ -410,7 +531,7 @@ func (r *preflightReport) writeText(cmd *cobra.Command) error {
 		if check.Name == "Project readiness" || check.Name == "Caller IAM permissions" {
 			continue
 		}
-		write("\n%s\n", check.Name)
+		section(check.Name)
 		detail := check.Detail
 		if check.Passed && detail == "" {
 			detail = passedDetails[check.Name]
@@ -431,37 +552,19 @@ func (r *preflightReport) writeText(cmd *cobra.Command) error {
 		}
 	}
 	result := "PASS"
+	resultColor := "\033[32m"
 	if !r.Ready {
+		resultColor = "\033[31m"
 		result = fmt.Sprintf("FAIL (%d failure(s))", failures)
 		if r.Status == "INCOMPLETE" {
 			result = "FAIL (required checks could not be verified)"
 		}
 	}
-	write("\nSummary: %d failure(s), %d warning(s), %d skipped, %d info\nPreflight: %s\n", failures, warnings, skipped, info, result)
+	write("\n")
+	if useColor {
+		write("Summary: %d failure(s), %d warning(s), %d skipped, %d info\nPreflight: %s%s\033[0m\n", failures, warnings, skipped, info, resultColor, result)
+	} else {
+		write("Summary: %d failure(s), %d warning(s), %d skipped, %d info\nPreflight: %s\n", failures, warnings, skipped, info, result)
+	}
 	return writeErr
-}
-
-func (r *preflightReport) observeServices() {
-	if r.Readiness == nil {
-		return
-	}
-	observe := func(name, probe string, available bool) {
-		check := services.ReadinessCheck{Name: name, Status: "WARN", Detail: name + " availability not verified"}
-		if available {
-			check.Status, check.Passed = "OK", true
-			check.Detail = name + " (" + probe + " succeeded)"
-		}
-		r.ObservedServices = append(r.ObservedServices, check)
-	}
-	observe("cloudresourcemanager.googleapis.com", "project lookup", r.Readiness.Project.State != "")
-	observe("serviceusage.googleapis.com", "service-state lookup", r.Readiness.ServiceLookupSucceeded)
-	iamRead := false
-	if r.Quotas != nil {
-		for _, finding := range r.Quotas.Objects {
-			if finding.Name == "Service accounts" && finding.Count != nil {
-				iamRead = true
-			}
-		}
-	}
-	observe("iam.googleapis.com", "service-account listing", iamRead)
 }
