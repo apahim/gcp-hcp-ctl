@@ -85,7 +85,7 @@ does not need to exist. Neither configuration file is changed. Pass
   osd preflight --project PROJECT_ID
   osd preflight --project PROJECT_ID --region us-central1 \
     --iam-config-file iam.json --network-config-file network.json
-  gcphcpctl preflight --project PROJECT_ID --check-iam-create  # also verify caller can run 'iam create'
+  osd preflight --project PROJECT_ID --check-iam-create  # also verify caller can run 'iam create'
 
 This also reports Compute quota headroom and IAM/DNS usage. Pass --region to
 include regional CPU, disk and address quotas. Low headroom produces warnings.
