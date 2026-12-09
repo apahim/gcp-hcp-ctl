@@ -56,7 +56,7 @@ func previewCatalog(t *testing.T, mutate bool) (*httptest.Server, gcpv1.WIFConfi
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/apis/gcp.managed.openshift.io/v1/versions/5.0.2":
+		case "/apis/gcp.managed.openshift.io/v1/versions", "/apis/gcp.managed.openshift.io/v1/versions/5.0.2":
 			version := &gcpv1.Version{}
 			version.TypeMeta = metav1.TypeMeta{APIVersion: gcpv1.GroupVersion.String(), Kind: "Version"}
 			version.Name = "5.0.2"
@@ -64,7 +64,14 @@ func previewCatalog(t *testing.T, mutate bool) (*httptest.Server, gcpv1.WIFConfi
 			version.Spec.ChannelGroups = []string{"stable"}
 			version.Spec.WIFConfigTemplateReference = &ref
 			version.Status.Conditions = []metav1.Condition{{Type: "Available", Status: "True", ObservedGeneration: 7}}
-			if err := json.NewEncoder(w).Encode(version); err != nil {
+			var response any = version
+			if strings.HasSuffix(r.URL.Path, "/versions") {
+				response = &gcpv1.VersionList{
+					TypeMeta: metav1.TypeMeta{APIVersion: gcpv1.GroupVersion.String(), Kind: "VersionList"},
+					Items:    []gcpv1.Version{*version},
+				}
+			}
+			if err := json.NewEncoder(w).Encode(response); err != nil {
 				t.Errorf("encoding version: %v", err)
 			}
 		case "/apis/gcp.managed.openshift.io/v1/wifconfigtemplates/" + template.Name:
@@ -666,5 +673,48 @@ func TestRenderPreview(t *testing.T) {
 	}
 	if strings.Contains(rendered, "BLOCKED") {
 		t.Fatalf("unexpected blocking rendering:\n%s", rendered)
+	}
+}
+
+func TestPreviewMinorVersionRefusesUnavailableLatest(t *testing.T) {
+	release := gcpv1.Version{
+		TypeMeta:   metav1.TypeMeta{APIVersion: gcpv1.GroupVersion.String(), Kind: "Version"},
+		ObjectMeta: metav1.ObjectMeta{Name: "5.0.2", Generation: 7},
+		Spec:       gcpv1.VersionSpec{ChannelGroups: []string{"stable"}},
+		Status:     gcpv1.VersionStatus{Conditions: []metav1.Condition{{Type: "Available", Status: "False", ObservedGeneration: 7}}},
+	}
+	older := *release.DeepCopy()
+	older.Name = "5.0.1"
+	older.Status.Conditions[0].Status = "True"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		var response any
+		switch r.URL.Path {
+		case "/apis/gcp.managed.openshift.io/v1/versions":
+			response = &gcpv1.VersionList{
+				TypeMeta: metav1.TypeMeta{APIVersion: gcpv1.GroupVersion.String(), Kind: "VersionList"},
+				Items:    []gcpv1.Version{older, release},
+			}
+		case "/apis/gcp.managed.openshift.io/v1/versions/5.0.2":
+			response = &release
+		default:
+			t.Errorf("unexpected request: %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		if err := json.NewEncoder(w).Encode(response); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer server.Close()
+	client, err := platformapi.NewClientForTest(server.URL, "test-project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := previewInputs()
+	opts.Version = "5.0"
+	preview, err := opts.Run(t.Context(), nil, nil, client.Versions(), client.WIFConfigTemplates())
+	if err == nil || !strings.Contains(err.Error(), "not currently available") || preview != nil {
+		t.Fatalf("preview = %v, error = %v, want newest release to fail closed", preview, err)
 	}
 }

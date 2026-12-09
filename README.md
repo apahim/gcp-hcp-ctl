@@ -31,7 +31,7 @@ Create, inspect, list, delete, and log in to clusters via the platform API serve
 ```bash
 # Step 1: Create network and IAM resources (customize as needed)
 gcphcpctl network create my-infra-id --project my-project --output-file network-output.json
-gcphcpctl iam create my-infra-id --version 5.0.14 \
+gcphcpctl iam create my-infra-id --version 5.0 \
   --project my-project --output-file receipt.json
 
 # Step 2: Create a cluster using pre-created IAM and network configs
@@ -83,8 +83,12 @@ For customer cluster creation, select a major.minor version such as
 `--version 5.0`. The platform selects and manages the control-plane patch;
 patch-specific versions and prereleases are rejected for production creates.
 `versions list` continues to show exact releases, including patch versions.
-IAM setup still requires an exact release to select its catalog contract; use a
-release in the cluster's intended minor stream, as shown above.
+`iam create` uses the same version policy: production requires a major.minor
+line such as `--version 5.0`; other environments also accept exact patch and
+prerelease versions. It resolves the newest published release in the selected
+minor and channel, checks its availability and verified IAM contract, and records
+the exact release in the receipt. The chosen release stays fixed for the IAM run;
+cluster creation still resolves its own explicit release request.
 
 Development and test environments retain exact-version creation when enabled on
 the API server. Select the environment explicitly, including when using endpoint
@@ -347,15 +351,19 @@ and project lookups succeed while both report disabled), so their state
 carries no signal about whether the platform will work.
 
 ```bash
-# Create IAM infrastructure for a cluster from the release's catalog contract
-gcphcpctl iam create <infra-id> --version 5.1.0-ec.3 \
+# Resolve a major.minor line and create IAM from its newest release's contract
+gcphcpctl iam create <infra-id> --version 5.0 --channel-group stable \
+  --output-file receipt.json
+
+# In a non-production environment, select an exact release, including a prerelease
+gcphcpctl iam create <infra-id> --env integration --version 5.1.0-ec.3 \
   --oidc-issuer-url https://oidc.example.com/my-cluster
-gcphcpctl iam create <infra-id> --version 5.1.0-ec.3 \
+gcphcpctl iam create <infra-id> --env integration --version 5.1.0-ec.3 \
   --oidc-issuer-url https://oidc.example.com --output-file receipt.json
 
 # Or derive a compliant infra ID from the cluster name (printed and recorded
 # in the receipt; re-use it verbatim to re-run or destroy)
-gcphcpctl iam create --cluster-name my-cluster --version 5.1.0-ec.3 \
+gcphcpctl iam create --cluster-name my-cluster --env integration --version 5.1.0-ec.3 \
   --oidc-issuer-url https://oidc.example.com --output-file receipt.json
 
 # Verify a cluster's installation IAM against its pinned catalog contract
@@ -395,6 +403,13 @@ plus the release being applied, so an update whose pin append failed
 mid-flight can simply be re-run: the already-converged state passes the gate.
 Applying a contract the cluster already pins is a no-op. Exit codes: `0`
 applied or already applied, `1` drift refused the update, `2` error.
+
+For `iam create`, `--version` must be major.minor in production. Other
+environments also accept exact releases. A release line uses the same catalog
+and channel-matching rules as `cluster create`. The newest matching release must
+pass the existing availability and contract checks; the CLI does not silently choose an older IAM contract if
+that release is unavailable. Catalog resolution uses the configured environment
+and endpoint; the version string does not select an environment.
 
 `--version` resolves the release's WIFConfigTemplate IAM contract from the
 catalog, renders the exact installation resources (custom roles, component

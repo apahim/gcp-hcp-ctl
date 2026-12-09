@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/infra/iam/plan"
+	"github.com/openshift-online/gcp-hcp-ctl/pkg/platformapi"
 	"github.com/openshift-online/gcp-hcp-ctl/pkg/wifconfigtemplate"
 	iamv1 "google.golang.org/api/iam/v1"
 )
@@ -64,7 +65,7 @@ type PreviewOptions struct {
 	ProjectID string
 	// InfraID is the installation identifier.
 	InfraID string
-	// Version is the exact release to preview.
+	// Version is the requested release or major.minor line to preview.
 	Version string
 	// ChannelGroup is the release channel group.
 	ChannelGroup string
@@ -152,8 +153,12 @@ type Preview struct {
 // Run produces the zero-write preview: resolve the contract, read current
 // cloud state, plan, preflight, re-verify the catalog to detect races during
 // preview and compute the stable plan fingerprint. It never writes.
-func (o *PreviewOptions) Run(ctx context.Context, cloud previewClient, services serviceChecker, versions wifconfigtemplate.VersionReader, templates wifconfigtemplate.TemplateReader) (*Preview, error) {
-	resolved, err := wifconfigtemplate.Resolve(ctx, versions, templates, o.Version, o.ChannelGroup)
+func (o *PreviewOptions) Run(ctx context.Context, cloud previewClient, services serviceChecker, versions platformapi.VersionInterface, templates wifconfigtemplate.TemplateReader) (*Preview, error) {
+	version, err := platformapi.ResolveVersion(ctx, versions, o.Version, o.ChannelGroup)
+	if err != nil {
+		return nil, err
+	}
+	resolved, err := wifconfigtemplate.Resolve(ctx, versions, templates, version, o.ChannelGroup)
 	if err != nil {
 		return nil, err
 	}
@@ -177,7 +182,7 @@ func (o *PreviewOptions) Run(ctx context.Context, cloud previewClient, services 
 		ProjectID:      o.ProjectID,
 		ProjectNumber:  strconv.FormatInt(projectNumber, 10),
 		InfraID:        o.InfraID,
-		Version:        o.Version,
+		Version:        version,
 		ChannelGroup:   o.ChannelGroup,
 		ContractName:   resolved.Reference.Name,
 		ContractUID:    resolved.Reference.UID,

@@ -64,6 +64,13 @@ gcphcpctl iam create --cluster-name <cluster-name> --version <version> \
   --output-file receipt.json
 ```
 
+For `iam create`, production requires a major.minor line such as `5.0`.
+Other environments also accept exact patch and prerelease versions. A line
+selects the newest published release in the selected channel, using the same
+catalog-matching rules as `cluster create`. Its
+availability and verified IAM contract are checked before planning. The exact
+release stays fixed for that IAM run and is recorded in the receipt.
+
 The release's contract is resolved from the catalog, rendered with your
 project, infra ID and OIDC issuer, and preflighted before anything is
 written: collisions with foreign resources, soft-deleted tombstones,

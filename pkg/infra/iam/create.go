@@ -85,6 +85,11 @@ IAM contract of a release:
   - Workload Identity Pool and OIDC Provider
   - Component Google Service Accounts with custom roles and WIF bindings
 
+Use --version 5.0 to select the newest published release in that major.minor
+and channel group. Production requires major.minor; other environments also
+accept exact releases, including prereleases. The selected exact release is
+fixed for the run and recorded in the receipt.
+
 The --version release's catalog contract is resolved, planned and
 preflighted against the project; blocking findings (collisions, tombstones,
 ungrantable permissions, missing worker service account) stop the run before
@@ -124,6 +129,9 @@ complete receipt may be wired into a cluster.`,
 			if err := opts.validateCatalogFlow(); err != nil {
 				return usageError(err)
 			}
+			if config.IsProductionEnvironment(effective.Environment) && !platformapi.IsMinorVersion(opts.Version) {
+				return usageError(fmt.Errorf("--version must be major.minor (e.g. 5.0) in production; the exact release is selected from the channel catalog"))
+			}
 
 			// The generated-ID flow derives the infra ID inside the run,
 			// against the resolved contract's length bound — its issuer URL
@@ -151,7 +159,7 @@ complete receipt may be wired into a cluster.`,
 	cmd.Flags().StringVar(&opts.ClusterName, "cluster-name", "", "Derive the infra ID from this cluster name (alternative to passing an infra ID)")
 	cmd.Flags().StringVar(&opts.OutputFile, "output-file", "", "Path to write the JSON receipt to (default: stdout)")
 	cmd.Flags().StringVar(&opts.OIDCIssuerURL, "oidc-issuer-url", "", "OIDC issuer URL for WIF provider (defaults to the discovered OIDC endpoint + /{infra-id})")
-	cmd.Flags().StringVar(&opts.Version, "version", "", "Exact release version whose catalog IAM contract to create (required)")
+	cmd.Flags().StringVar(&opts.Version, "version", "", "Release whose IAM contract to create: major.minor in production; exact releases also supported in other environments (required)")
 	cmd.Flags().StringVar(&opts.ChannelGroup, "channel-group", "stable", "Channel group the release must belong to")
 	cmd.Flags().BoolVar(&opts.DryRun, "dry-run", false, "Show the plan and preflight findings without creating resources or writing a receipt (requires read access)")
 	// --version is deliberately not MarkFlagRequired: cobra's required-flag
@@ -249,6 +257,18 @@ func (o *CreateOptions) runCreate(cmd *cobra.Command, effective *config.Config, 
 		platform = client
 	}
 
+	// Freeze the release before generated-ID sizing or cloud work. Subsequent
+	// contract reads use this exact version even if the catalog gains a patch.
+	requested := o.Version
+	version, err := platformapi.ResolveVersion(ctx, platform.Versions(), requested, o.ChannelGroup)
+	if err != nil {
+		return err
+	}
+	o.Version = version
+	if version != requested {
+		logger.Info("Resolved installation release", "requestedVersion", requested, "version", version, "channelGroup", o.ChannelGroup)
+	}
+
 	// The generated-ID flow: derive the infra ID from the cluster name,
 	// against the resolved contract's length bound — the bound is the
 	// contract's, not a CLI constant, so a tighter future contract is
@@ -292,7 +312,7 @@ func (o *CreateOptions) runCreate(cmd *cobra.Command, effective *config.Config, 
 	return o.runWithClients(cmd, cloud, servicesClient, platform.Versions(), platform.WIFConfigTemplates(), logger)
 }
 
-func (o *CreateOptions) runWithClients(cmd *cobra.Command, cloud applyClient, services serviceChecker, versions wifconfigtemplate.VersionReader, templates wifconfigtemplate.TemplateReader, logger logr.Logger) error {
+func (o *CreateOptions) runWithClients(cmd *cobra.Command, cloud applyClient, services serviceChecker, versions platformapi.VersionInterface, templates wifconfigtemplate.TemplateReader, logger logr.Logger) error {
 	ctx := cmd.Context()
 	logger.Info("Planning installation IAM", "version", o.Version, "channelGroup", o.ChannelGroup, "infraID", o.InfraID, "projectID", o.ProjectID)
 	preview, err := (&PreviewOptions{
